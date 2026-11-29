@@ -17,6 +17,24 @@ state = None
 lock = None
 
 
+def _is_unknown_site_type(error, sites):
+    if not error.get('message', '').startswith('Enum "SiteType" cannot represent value:'):
+        return False
+    path = error.get('path')
+    if not isinstance(path, list) or len(path) != 3:
+        return False
+    field, index, subfield = path
+    if field != 'sites' or subfield != 'type' or type(index) is not int:
+        return False
+    if not isinstance(sites, list) or not 0 <= index < len(sites):
+        return False
+
+    # Crom can return a usable catalog entry even when its type is unknown.
+    site = sites[index]
+    return (isinstance(site, dict) and 'type' in site and site['type'] is None
+            and all(site.get(key) for key in ('language', 'url', 'displayName')))
+
+
 def fetch_batch(urls):
     urls = list(urls)
 
@@ -66,14 +84,18 @@ def fetch_batch(urls):
     ).json()
 
     sites_response = base_result[0]
+    sites_data = sites_response.get('data')
+    sites = sites_data.get('sites') if isinstance(sites_data, dict) else None
+    sites_errors = [error for error in sites_response.get('errors', [])
+                    if not _is_unknown_site_type(error, sites)]
     response_by_url = dict()
     for i, url in enumerate(urls):
         page_response = dict(base_result[i+1])
         # see if we need to merge either data or errors
-        if 'errors' in sites_response:
-            page_response['errors'] = (page_response.get('errors') or []) + sites_response['errors']
-        if 'data' in sites_response and isinstance(sites_response['data'], dict):
-            page_response['data'] = {**(page_response.get('data') or {}), **sites_response['data']}
+        if sites_errors:
+            page_response['errors'] = (page_response.get('errors') or []) + sites_errors
+        if isinstance(sites_data, dict):
+            page_response['data'] = {**(page_response.get('data') or {}), **sites_data}
         response_by_url[url] = page_response
 
     return response_by_url
