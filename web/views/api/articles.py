@@ -44,7 +44,7 @@ class ArticleView(APIView):
             raise APIError('Отсутствует название страницы', 400)
         if 'source' in data and len(data['source']) > settings.ARTICLE_SOURCE_LIMIT:
             raise APIError('Превышен лимит размера страницы', 400)
-        
+
 
 class CreateView(ArticleView):
     @takes_json
