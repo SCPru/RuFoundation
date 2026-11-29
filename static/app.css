@@ -52,7 +52,7 @@
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
-  pointer-events: none;
+  pointer-events: auto;
 }
 
 .w-tooltip-title {

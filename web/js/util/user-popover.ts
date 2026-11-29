@@ -1,4 +1,5 @@
-import { makeCustomTooltips } from './tooltip'
+import { makeCustomTooltips } from './dom-tooltip'
+import { onDetach } from './hint-interaction'
 
 interface ActivePopover {
   anchor: HTMLElement
@@ -6,6 +7,7 @@ interface ActivePopover {
   userId: string
   closeTimer: number | null
   update: () => void
+  listeners: AbortController
 }
 
 interface ModerateResponse {
@@ -23,6 +25,7 @@ const htmlCache = new Map<string, string>()
 
 let activePopover: ActivePopover | null = null
 let openTimer: number | null = null
+let pendingAnchor: HTMLElement | null = null
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(Math.max(value, min), max)
@@ -43,6 +46,17 @@ function clearOpenTimer() {
     window.clearTimeout(openTimer)
     openTimer = null
   }
+  pendingAnchor = null
+  document.removeEventListener('keydown', cancelPending, true)
+  document.removeEventListener('pointerdown', cancelPendingOutside, true)
+}
+
+function cancelPending(event: KeyboardEvent) {
+  if (event.key === 'Escape') clearOpenTimer()
+}
+
+function cancelPendingOutside(event: PointerEvent) {
+  if (event.target instanceof Node && !pendingAnchor?.contains(event.target)) clearOpenTimer()
 }
 
 function clearCloseTimer(popover: ActivePopover | null) {
@@ -101,7 +115,7 @@ function closePopover() {
   }
 
   clearCloseTimer(activePopover)
-  document.querySelectorAll<HTMLElement>('.w-tooltip[role="tooltip"]').forEach(tooltip => tooltip.remove())
+  activePopover.listeners.abort()
   window.removeEventListener('resize', activePopover.update)
   window.removeEventListener('scroll', activePopover.update, true)
   document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
@@ -116,6 +130,8 @@ function scheduleClose(popover: ActivePopover | null = activePopover) {
   }
   clearCloseTimer(popover)
   popover.closeTimer = window.setTimeout(() => {
+    popover.closeTimer = null
+    if (popover.anchor.matches(':hover, :focus-within') || popover.tooltip.matches(':hover, :focus-within')) return
     if (activePopover === popover) {
       closePopover()
     }
@@ -151,7 +167,7 @@ function updatePopoverHtml(popover: ActivePopover, html: string) {
   bindPopoverContent(popover)
   makeCustomTooltips(popover.tooltip)
   bindUserPopovers(popover.tooltip)
-  window.requestAnimationFrame(popover.update)
+  popover.update()
 }
 
 async function loadPopover(popover: ActivePopover) {
@@ -166,6 +182,7 @@ async function loadPopover(popover: ActivePopover) {
 
   try {
     const response = await fetch(userPreviewUrl(popover.anchor), {
+      signal: popover.listeners.signal,
       credentials: 'same-origin',
       headers: {
         'X-Requested-With': 'XMLHttpRequest',
@@ -189,7 +206,7 @@ async function loadPopover(popover: ActivePopover) {
 
 function openPopover(anchor: HTMLElement) {
   const userId = anchor.dataset.userId
-  if (!userId || userId === '-1') {
+  if (!anchor.isConnected || !userId || userId === '-1') {
     return
   }
 
@@ -213,14 +230,16 @@ function openPopover(anchor: HTMLElement) {
     userId,
     closeTimer: null,
     update: () => placeUserPopover(anchor, tooltip),
+    listeners: new AbortController(),
   }
 
   activePopover = popover
 
-  tooltip.addEventListener('mouseenter', () => clearCloseTimer(popover))
-  tooltip.addEventListener('mouseleave', () => scheduleClose(popover))
-  tooltip.addEventListener('focusin', () => clearCloseTimer(popover))
-  tooltip.addEventListener('focusout', () => scheduleClose(popover))
+  const { signal } = popover.listeners
+  tooltip.addEventListener('mouseenter', () => clearCloseTimer(popover), { signal })
+  tooltip.addEventListener('mouseleave', () => scheduleClose(popover), { signal })
+  tooltip.addEventListener('focusin', () => clearCloseTimer(popover), { signal })
+  tooltip.addEventListener('focusout', () => scheduleClose(popover), { signal })
 
   window.addEventListener('resize', popover.update)
   window.addEventListener('scroll', popover.update, true)
@@ -232,19 +251,29 @@ function openPopover(anchor: HTMLElement) {
 
 function scheduleOpen(anchor: HTMLElement) {
   clearOpenTimer()
-  openTimer = window.setTimeout(() => openPopover(anchor), OPEN_DELAY)
+  if (activePopover?.anchor === anchor) {
+    clearCloseTimer(activePopover)
+    return
+  }
+  pendingAnchor = anchor
+  document.addEventListener('keydown', cancelPending, true)
+  document.addEventListener('pointerdown', cancelPendingOutside, true)
+  openTimer = window.setTimeout(() => {
+    clearOpenTimer()
+    openPopover(anchor)
+  }, OPEN_DELAY)
 }
 
 function bindPopoverContent(popover: ActivePopover) {
   popover.tooltip.querySelectorAll<HTMLElement>('[data-user-popover-close]').forEach(button => {
-    button.addEventListener('click', closePopover)
+    button.addEventListener('click', closePopover, { signal: popover.listeners.signal })
   })
 
   popover.tooltip.querySelectorAll<HTMLFormElement>('.profile-popover-action-form').forEach(form => {
     form.addEventListener('submit', event => {
       event.preventDefault()
       submitPopoverForm(popover, form, event as SubmitEvent)
-    })
+    }, { signal: popover.listeners.signal })
   })
 }
 
@@ -286,9 +315,10 @@ async function submitPopoverForm(popover: ActivePopover, form: HTMLFormElement, 
     }
     if (data.preview) {
       htmlCache.set(popover.userId, data.preview)
-      updatePopoverHtml(popover, data.preview)
+      if (activePopover === popover) updatePopoverHtml(popover, data.preview)
     }
   } catch (error) {
+    if (activePopover !== popover) return
     const errorNode = document.createElement('div')
     errorNode.className = 'profile-popover-error'
     errorNode.textContent = error instanceof Error ? error.message : 'Действие не выполнено.'
@@ -302,26 +332,34 @@ async function submitPopoverForm(popover: ActivePopover, form: HTMLFormElement, 
   }
 }
 
+const bound = new WeakSet<HTMLElement>()
 function bindAnchor(anchor: HTMLElement) {
-  if (anchor.dataset.userPreviewBound === 'true') {
+  if (bound.has(anchor)) {
     return
   }
   if (!anchor.dataset.userId || anchor.dataset.userId === '-1') {
     return
   }
 
-  anchor.dataset.userPreviewBound = 'true'
-
-  anchor.addEventListener('mouseenter', () => scheduleOpen(anchor))
-  anchor.addEventListener('mouseleave', () => {
-    clearOpenTimer()
-    scheduleClose()
+  bound.add(anchor)
+  const controller = new AbortController()
+  const { signal } = controller
+  const forget = onDetach(anchor, () => {
+    forget()
+    controller.abort()
+    bound.delete(anchor)
+    if (pendingAnchor === anchor) clearOpenTimer()
+    if (activePopover?.anchor === anchor) closePopover()
   })
-  anchor.addEventListener('focusin', () => scheduleOpen(anchor))
-  anchor.addEventListener('focusout', () => {
-    clearOpenTimer()
-    scheduleClose()
-  })
+  const leave = () => {
+    if (anchor.matches(':hover, :focus-within')) return
+    if (pendingAnchor === anchor) clearOpenTimer()
+    if (activePopover?.anchor === anchor) scheduleClose()
+  }
+  anchor.addEventListener('mouseenter', () => scheduleOpen(anchor), { signal })
+  anchor.addEventListener('mouseleave', leave, { signal })
+  anchor.addEventListener('focusin', () => scheduleOpen(anchor), { signal })
+  anchor.addEventListener('focusout', leave, { signal })
   anchor.addEventListener(
     'click',
     event => {
@@ -334,7 +372,7 @@ function bindAnchor(anchor: HTMLElement) {
       event.preventDefault()
       openPopover(anchor)
     },
-    true,
+    { capture: true, signal },
   )
 }
 

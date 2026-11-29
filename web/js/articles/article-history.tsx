@@ -73,7 +73,7 @@ const Styles = styled.div<{ loading?: boolean }>`
 
 const HistoryFlag: React.FC<{ label: string; children: React.ReactNode }> = ({ label, children }) => (
   <Tooltip content={label}>
-    <span className="spantip">{children}</span>
+    <span className="spantip" tabIndex={0}>{children}</span>
   </Tooltip>
 )
 

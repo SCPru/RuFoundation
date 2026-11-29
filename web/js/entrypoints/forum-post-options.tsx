@@ -759,7 +759,7 @@ const ForumPostOptions: React.FC<Props> = ({
 
           return (
             <Tooltip content={reaction.name} key={reaction.id}>
-              <span className="forum-reaction-tooltip-target">
+              <span className="forum-reaction-tooltip-target" tabIndex={disabled ? 0 : undefined}>
                 <button
                   className={`forum-reaction-picker-item ${selected ? 'is-selected' : ''} ${reactionLoading ? 'is-loading' : ''}`}
                   disabled={disabled}
@@ -803,7 +803,7 @@ const ForumPostOptions: React.FC<Props> = ({
             return (
               <span className={`forum-reaction-chip ${!summary.reaction.isActive ? 'is-inactive' : ''}`} key={summary.reaction.id}>
                 <Tooltip content={chipTitle}>
-                  <span className="forum-reaction-tooltip-target">
+                  <span className="forum-reaction-tooltip-target" tabIndex={reactionLoading || !canToggle ? 0 : undefined}>
                     <button
                       className={`forum-reaction-chip-main ${reactionLoading ? 'is-loading' : ''}`}
                       disabled={reactionLoading || !canToggle}
@@ -821,7 +821,7 @@ const ForumPostOptions: React.FC<Props> = ({
           {showPickerButton && (
             <span className="forum-reaction-picker-wrap" ref={r => (refReactionPicker.current = r ?? undefined)}>
               <Tooltip content="Добавить реакцию">
-                <span className="forum-reaction-tooltip-target">
+                <span className="forum-reaction-tooltip-target" tabIndex={reactionLoading ? 0 : undefined}>
                   <button
                     className={`forum-reaction-add ${reactionLoading ? 'is-loading' : ''}`}
                     disabled={reactionLoading}

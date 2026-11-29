@@ -291,11 +291,11 @@ const ArticleRating: React.FC<Props> = ({
             ) : (
               <>
                 <Tooltip content="Количество голосов">
-                  <span className="w-stars-rate-number">{votes.length}</span>
+                  <span className="w-stars-rate-number" tabIndex={0}>{votes.length}</span>
                 </Tooltip>
                 /
                 <Tooltip content="Популярность (процент голосов 3.0 и выше)">
-                  <span className="w-stars-rate-popularity">{popularity}</span>
+                  <span className="w-stars-rate-popularity" tabIndex={0}>{popularity}</span>
                 </Tooltip>
                 %
               </>

@@ -1,5 +1,5 @@
 import { ModuleRateResponse, ratePage, RATING_HIDDEN_TOOLTIP } from '../api/rate'
-import { makeCustomTooltips } from '../util/tooltip'
+import { syncTooltip } from '../util/dom-tooltip'
 import { showErrorModal } from '../util/wikidot-modal'
 import { updateOwnVote } from './own-vote'
 
@@ -31,7 +31,7 @@ function updateRating(element: HTMLElement, votesData: ModuleRateResponse) {
   if (wrapper) {
     wrapper.dataset.tooltip = votesData.ratingHidden ? votesData.ratingHiddenTooltip || RATING_HIDDEN_TOOLTIP : ''
     wrapper.classList.toggle('w-rating-hidden', votesData.ratingHidden)
-    makeCustomTooltips(wrapper)
+    syncTooltip(wrapper)
   }
 }
 

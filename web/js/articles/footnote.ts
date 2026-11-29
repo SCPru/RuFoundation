@@ -1,114 +1,83 @@
+import { hintInteraction, onDetach } from '../util/hint-interaction'
+import { describeWith } from '../util/description'
+
+const bound = new WeakSet<HTMLElement>()
+let dismissActive: (() => void) | undefined
+
 export function makeFootnote(node: HTMLElement) {
-  // hack: mark node as already processed because it was
-  if ((node as any)._footnote) {
-    return
-  }
-  ;(node as any)._footnote = true
-  // end hack
-
-  const el: HTMLElement | null = document.querySelector(node.getAttribute('href')!)
-
-  if (!el) {
-    return
-  }
-
-  let footnoteContainer = document.getElementById('odialog-hovertips')
-  if (!footnoteContainer) {
-    footnoteContainer = document.createElement('div')
-    footnoteContainer.setAttribute('id', 'odialog-hovertips')
-    Object.assign(footnoteContainer.style, {
-      position: 'absolute',
-      zIndex: '100',
-      top: '0',
-      width: '100%',
-    })
-    document.body.appendChild(footnoteContainer)
-  }
-
-  let footnoteHovertip: HTMLElement | null = footnoteContainer.querySelector('.hovertip.w-footnote-hovertip')
-  if (!footnoteHovertip) {
-    footnoteHovertip = document.createElement('div')
-    footnoteHovertip.setAttribute('class', 'hovertip w-footnote-hovertip')
-    Object.assign(footnoteHovertip.style, {
-      width: 'auto',
-      backgroundColor: 'white',
-      position: 'fixed',
-      display: 'none',
-    })
-    footnoteHovertip.innerHTML =
+  if (bound.has(node)) return
+  bound.add(node)
+  const controller = new AbortController()
+  let close: (() => void) | undefined
+  const interaction = hintInteraction(event => {
+    const href = node.getAttribute('href')
+    const target = href?.startsWith('#') && document.getElementById(href.slice(1))
+    if (!target) {
+      interaction.dismiss()
+      return
+    }
+    dismissActive?.()
+    dismissActive = interaction.dismiss
+    const existing = document.getElementById('odialog-hovertips')
+    const container = existing || document.createElement('div')
+    if (!existing) {
+      container.id = 'odialog-hovertips'
+      Object.assign(container.style, { position: 'absolute', zIndex: '100', top: '0', width: '100%' })
+      document.body.appendChild(container)
+    }
+    const surface = document.createElement('div')
+    surface.className = 'hovertip w-footnote-hovertip'
+    surface.role = 'tooltip'
+    Object.assign(surface.style, { width: 'auto', backgroundColor: 'white', position: 'fixed', display: 'block', overflowY: 'auto', maxHeight: 'calc(100vh - 16px)' })
+    surface.innerHTML =
       '<div class="content"><div class="footnote"><div class="f-heading"></div><div class="f-content"></div><div class="f-footer">(нажмите, чтобы перейти к сноскам)</div></div></div>'
-    footnoteContainer.appendChild(footnoteHovertip)
-  }
+    surface.querySelector('.f-heading')!.textContent = `Сноска ${(node.textContent ?? '').trim()}.`
+    const copy = target.cloneNode(true) as HTMLElement
+    copy.querySelector('a')?.remove()
+    const text = document.createNodeIterator(copy, NodeFilter.SHOW_TEXT).nextNode()
+    if (text) text.nodeValue = (text.nodeValue || '').replace(/^\.\s*/, '')
+    surface.querySelector('.f-content')!.append(...Array.from(copy.childNodes))
+    container.appendChild(surface)
+    const undescribe = describeWith(node, surface)
 
-  const footnoteHeading: HTMLElement = footnoteHovertip.querySelector('.f-heading')!
-  const footnoteContent: HTMLElement = footnoteHovertip.querySelector('.f-content')!
-
-  const shouldBeHeading = `Сноска ${(node.textContent ?? '').trim()}.`
-  const shouldBeContent: HTMLElement = el.cloneNode(true) as HTMLElement
-
-  // drop the initial link and dot from shouldBeContent
-  const linkToRemove = shouldBeContent.querySelector('a')
-  if (linkToRemove?.parentNode) {
-    linkToRemove.parentNode.removeChild(linkToRemove)
-  }
-
-  // find first text node with the dot and remove the dot
-  const textNodeToProcess = document.createNodeIterator(shouldBeContent, NodeFilter.SHOW_TEXT).nextNode()
-  if (textNodeToProcess) {
-    textNodeToProcess.nodeValue = (textNodeToProcess.nodeValue ?? '').substring(2)
-  }
-
-  const enableAndPosition = (x: number, y: number) => {
-    footnoteHovertip.style.display = 'block'
-    footnoteHeading.textContent = shouldBeHeading
-    footnoteContent.innerHTML = shouldBeContent.innerHTML
-    position(x, y)
-  }
-
-  const position = (x: number, y: number) => {
-    // add explicit max width
-    const maxWidth = document.getElementById('content-wrap')!.getBoundingClientRect().width
-
-    footnoteHovertip.style.maxWidth = `min(100vw, ${maxWidth}px)`
-    footnoteHovertip.style.left = '0'
-    footnoteHovertip.style.top = '0'
-    const r = footnoteHovertip.getBoundingClientRect()
-    const centeredX = x - r.width / 2 + 4
-    if (centeredX + r.width > window.innerWidth) {
-      x = Math.max(0, window.innerWidth - r.width)
-    } else if (centeredX < 0) {
-      x = 0
-    } else {
-      x = centeredX
+    const position = (pointer?: MouseEvent) => {
+      const anchor = node.getBoundingClientRect()
+      const x = pointer?.clientX ?? (anchor.left + anchor.width / 2)
+      const y = pointer?.clientY ?? anchor.bottom
+      const maxWidth = document.getElementById('content-wrap')?.getBoundingClientRect().width ?? window.innerWidth
+      surface.style.maxWidth = `min(100vw, ${maxWidth}px)`
+      const { width, height } = surface.getBoundingClientRect()
+      surface.style.left = `${Math.max(0, Math.min(x - width / 2 + 4, window.innerWidth - width))}px`
+      const top = y + height + 8 > window.innerHeight && y - 8 > height ? y - height - 8 : y + 8
+      surface.style.top = `${Math.max(0, Math.min(top, window.innerHeight - height))}px`
     }
-    if (y + r.height + 8 > window.innerHeight && y - 8 > r.height) {
-      y = Math.max(0, y - r.height - 8)
-    } else {
-      y += 8
+    position(event instanceof MouseEvent ? event : undefined)
+    const visible = new AbortController()
+    const { signal } = visible
+    interaction.bind(surface, signal)
+    node.addEventListener('mousemove', position, { signal })
+    window.addEventListener('resize', () => position(), { signal })
+    window.addEventListener('scroll', e => {
+      if (!(e.target instanceof Node && surface.contains(e.target))) position()
+    }, { capture: true, signal })
+    close = () => {
+      visible.abort()
+      undescribe()
+      surface.remove()
+      if (!existing && !container.childNodes.length) container.remove()
+      dismissActive = undefined
     }
-    footnoteHovertip.style.left = `${x}px`
-    footnoteHovertip.style.top = `${y}px`
-  }
-
-  const disable = () => {
-    footnoteHovertip.style.display = 'none'
-    footnoteHeading.textContent = ''
-    footnoteContent.innerHTML = ''
-  }
-
-  node.addEventListener("click", event => {
-    if (!matchMedia("(hover: hover)").matches) event.preventDefault();
-  });
-
-  node.addEventListener('mouseover', e => {
-    enableAndPosition(e.clientX, e.clientY)
+  }, () => {
+    close?.()
+    close = undefined
   })
-
-  node.addEventListener('mouseout', () => {
-    disable()
-  })
-
-  node.addEventListener('mousemove', e => {
-    position(e.clientX, e.clientY)
+  interaction.bind(node, controller.signal)
+  // Follow the native fragment link; don't leave its preview over the target.
+  node.addEventListener('click', interaction.dismiss, { signal: controller.signal })
+  const forget = onDetach(node, () => {
+    interaction.dismiss()
+    forget()
+    bound.delete(node)
+    controller.abort()
   })
 }

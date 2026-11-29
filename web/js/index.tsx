@@ -29,7 +29,8 @@ import { makePasswordToggle } from './util/password'
 import { bindUserPopovers } from './util/user-popover'
 import AdminSusUsers from './entrypoints/admin-sus-users'
 import { renderTo } from '~util/react-render-into'
-import { makeCustomTooltips } from './util/tooltip'
+import { makeCustomTooltips, syncTooltip } from './util/dom-tooltip'
+import { cleanupDetachedTree } from './util/hint-interaction'
 
 attachApiMessageListener()
 
@@ -111,10 +112,14 @@ window.addEventListener('DOMContentLoaded', () => {
 
   // establish watcher. will be used later for things like TabView too
   const observer = new MutationObserver(mutationList => {
+    const changed = new Set<HTMLElement>()
     mutationList.forEach(record => {
       if (record.type === 'childList') {
+        record.removedNodes.forEach(node => {
+          if (node instanceof Element) cleanupDetachedTree(node)
+        })
         record.addedNodes.forEach((node: HTMLElement) => {
-          if (node.nodeType !== Node.ELEMENT_NODE) {
+          if (node.nodeType !== Node.ELEMENT_NODE || !node.isConnected) {
             return
           }
           processNode(node)
@@ -126,16 +131,16 @@ window.addEventListener('DOMContentLoaded', () => {
           makeCustomTooltips(node)
           bindUserPopovers(node)
         })
-      } else if (record.type === 'attributes') {
-        if (record.attributeName === 'class' && record.target) {
-          processNode(record.target as HTMLElement)
-        }
+      } else if (record.target instanceof HTMLElement) {
+        changed.add(record.target)
       }
     })
+    changed.forEach(node => { if (node.isConnected) syncTooltip(node) })
   })
 
   observer.observe(document.body, {
     childList: true,
     subtree: true,
+    attributeFilter: ['data-tooltip', 'title', 'data-tooltip-ignore'],
   })
 })

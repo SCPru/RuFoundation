@@ -1,6 +1,6 @@
 import { sprintf } from 'sprintf-js'
 import { ModuleRateResponse, ratePage, RATING_HIDDEN_TOOLTIP } from '../api/rate'
-import { makeCustomTooltips } from '../util/tooltip'
+import { makeCustomTooltips } from '../util/dom-tooltip'
 import { showErrorModal } from '../util/wikidot-modal'
 import { updateOwnVote } from './own-vote'
 
@@ -28,6 +28,9 @@ function updateRating(number: HTMLElement, votes: HTMLElement, popularity: HTMLE
   updateOwnVote(module, votesData)
 
   module.dataset.ratingHidden = String(votesData.ratingHidden)
+  // Keep the two detail hints in step with the initial server markup.
+  votes.dataset.tooltip = votesData.ratingHidden ? '' : 'Количество голосов'
+  popularity.dataset.tooltip = votesData.ratingHidden ? '' : 'Популярность (процент голосов 3.0 и выше)'
   module.querySelectorAll<HTMLElement>('.w-rating-visibility').forEach(wrapper => {
     wrapper.dataset.tooltip = votesData.ratingHidden ? votesData.ratingHiddenTooltip || RATING_HIDDEN_TOOLTIP : ''
     wrapper.classList.toggle('w-rating-hidden', votesData.ratingHidden)
