@@ -1,5 +1,6 @@
 import json
 import base64
+import re
 
 from typing import Literal
 from uuid import uuid4
@@ -15,40 +16,15 @@ from web.models.users import User
 
 
 def search_articles(text, user: User=None, is_source=False, cursor=None, limit=25, explain=False):
+    if not text.strip() or limit < 1:
+        return [], None
     hidden_categories = articles.get_hidden_categories_for(user)
+    results = ArticleSearchIndex.objects.select_related('article').filter(
+        article__isnull=False,
+    ).exclude(article__category__in=hidden_categories)
     if is_source:
         cursor_parameters = decode_cursor(cursor, 'source', ['id__lt', 'id'])
-
-        results = ArticleSearchIndex.objects.filter(
-            content_source__icontains=text,
-        ).exclude(
-            article__category__in=hidden_categories
-        ).order_by('-id')
-        if cursor_parameters:
-            results = results.filter(cursor_parameters)
-        results = results[:limit]
-        if explain:
-            print(results.explain(analyze=True))
-
-        output = []
-
-        results = list(results)
-        for article in results:
-            output.append({
-                'article': article,
-                'words': [text]
-            })
-
-        if results:
-            next_cursor = encode_cursor('source', [
-                dict(id__lt=results[-1].id)
-            ])
-        else:
-            next_cursor = encode_cursor('source', [
-                dict(id=-1)
-            ])
-
-        return output, next_cursor
+        results = results.filter(content_source__icontains=text).order_by('-id')
     else:
         cursor_parameters = decode_cursor(cursor, 'plain', ['rank_str__lt', 'rank_str', 'id__lt', 'id'])
         search_query_en = SearchQuery(text, config='english', search_type="websearch")
@@ -57,7 +33,7 @@ def search_articles(text, user: User=None, is_source=False, cursor=None, limit=2
         mark_name = str(uuid4())
         mark_open = f'<{mark_name}>'
         mark_close = f'</{mark_name}>'
-        results = ArticleSearchIndex.objects.annotate(
+        results = results.annotate(
             rank=SearchRank(
                 models.F('vector_plaintext'),
                 search_query,
@@ -91,44 +67,34 @@ def search_articles(text, user: User=None, is_source=False, cursor=None, limit=2
                 max_fragments=3,
                 fragment_delimiter=' ... '
             )
-        ).filter(
-            models.Q(vector_plaintext=search_query)
-        ).exclude(
-            article__category__in=hidden_categories
-        ).order_by('-rank_str', '-id')
-        if cursor_parameters:
-            results = results.filter(cursor_parameters)
-        results = results[:limit]
+        ).filter(vector_plaintext=search_query).order_by('-rank_str', '-id')
 
-        if explain:
-            print(results.explain(analyze=True))
-
-        output = []
-
-        results = list(results)
-        for article in results:
-            highlighted_snippet = article.headline_en + article.headline_ru
-
-            import re
-            matched = re.findall(r'<%s>(.*?)</%s>' % (mark_name, mark_name), highlighted_snippet)
-            article.matched_words = list(set(matched))  # Dedupe
-
-            output.append({
-                'article': article,
-                'words': article.matched_words
-            })
-
-        if results:
-            next_cursor = encode_cursor('plain', [
-                dict(rank_str__lt=results[-1].rank_str),
-                dict(rank_str=results[-1].rank_str, id__lt=results[-1].id)
-            ])
+    if cursor_parameters:
+        results = results.filter(cursor_parameters)
+    results = results[:limit + 1]
+    if explain:
+        print(results.explain(analyze=True))
+    page = list(results)
+    next_cursor = None
+    if len(page) > limit:
+        page.pop()
+        last = page[-1]
+        if is_source:
+            next_cursor = encode_cursor('source', [dict(id__lt=last.id)])
         else:
             next_cursor = encode_cursor('plain', [
-                dict(id=-1)
+                dict(rank_str__lt=last.rank_str),
+                dict(rank_str=last.rank_str, id__lt=last.id)
             ])
 
-        return output, next_cursor
+    output = []
+    for entry in page:
+        words = [text]
+        if not is_source:
+            snippet = entry.headline_en + entry.headline_ru
+            words = list(set(re.findall(r'<%s>(.*?)</%s>' % (mark_name, mark_name), snippet)))
+        output.append({'article': entry, 'words': words})
+    return output, next_cursor
 
 
 def decode_cursor(cursor: str | None, expected_type: Literal['source', 'plain'], whitelist=None) -> models.Q | None:

@@ -1,9 +1,13 @@
+from functools import lru_cache
+
+from django.db.models import Prefetch, prefetch_related_objects
 from django.http import HttpRequest
 
 from renderer.utils import render_user_to_json
 from . import APIView
 
 from web.controllers import search, articles
+from web.models import Category, Settings, Tag, Vote, get_current_site
 
 
 class SearchView(APIView):
@@ -19,13 +23,44 @@ class SearchView(APIView):
                 limit = 25
         except ValueError:
             limit = 25
-        results, next_cursor = search.search_articles(search_query, is_source=(search_mode == 'source'), cursor=cursor, limit=limit)
+        results, next_cursor = search.search_articles(
+            search_query, user=request.user, is_source=(search_mode == 'source'), cursor=cursor, limit=limit,
+        )
+        if not results:
+            return self.render_json(200, {'results': [], 'cursor': None})
+
+        page = [result['article'].article for result in results]
+        prefetch_related_objects(page, 'authors__roles', Prefetch('tags', queryset=Tag.objects.select_related('category')))
+        categories = {
+            category.name.lower(): category
+            for category in Category.objects.filter(name__in={a.category for a in page}).select_related('_settings')
+        }
+        base_settings = Settings.get_default_settings().merge(get_current_site().settings)
+        page_votes = Vote.objects.filter(article_id__in=[a.pk for a in page])
+        stats = articles.get_vote_stats(page_votes)
+        voted_ids = set()
+        if not request.user.is_anonymous:
+            voted_ids = set(page_votes.filter(user=request.user).values_list('article_id', flat=True))
+
+        @lru_cache(maxsize=None)
+        def render_author(user):
+            return render_user_to_json(user).dump()
+
         output_results = []
         for result in results:
             article = result['article'].article
-            rating, votes, popularity, mode, rating_hidden = articles.get_visible_rating(article, request.user)
-            authors = list(article.authors.all())
-            authors = [render_user_to_json(author) for author in authors] if authors else [render_user_to_json(None)]
+            category = categories.get(article.category.lower())
+            # Populate the same cached properties used by article-level permission checks.
+            article.category_as_object = category
+            article.settings = base_settings.merge(getattr(category, '_settings', None))
+            mode = article.settings.rating_mode
+            rating_hidden = articles.is_rating_hidden(article, request.user, has_voted=article.pk in voted_ids)
+            rating, votes, popularity, _ = articles.rating_from_stats(mode, stats.get(article.pk, {}))
+            if rating_hidden:
+                rating = votes = popularity = 0
+            elif mode == Settings.RatingMode.UpDown:
+                rating = int(rating)
+            authors = [render_author(author) for author in article.authors.all()] or [render_author(None)]
             output_results.append({
                 'uid': article.id,
                 'pageId': article.full_name,
@@ -42,7 +77,7 @@ class SearchView(APIView):
                     'hidden': rating_hidden,
                     'hiddenTooltip': articles.get_rating_hidden_tooltip(article),
                 },
-                'tags': articles.get_tags(article),
+                'tags': sorted(tag.full_name.lower() for tag in article.tags.all()),
                 'words': result['words'],
                 'excerpts': self.get_excerpts(result, search_mode == 'source')
             })

@@ -14,7 +14,7 @@ interface SearchArticleData extends FullArticleData {
 
 export interface SearchResults {
   results: Array<SearchArticleData>
-  cursor: string
+  cursor: string | null
 }
 
 export function fetchSearch(text: string, opts?: SearchParams): Promise<SearchResults> {
@@ -24,7 +24,7 @@ export function fetchSearch(text: string, opts?: SearchParams): Promise<SearchRe
   params.set('limit', `${opts?.limit ?? 25}`)
   params.set('mode', opts?.mode ?? 'plain')
 
-  if (opts?.cursor) {
+  if (opts?.cursor !== undefined) {
     params.set('cursor', opts.cursor)
   }
 

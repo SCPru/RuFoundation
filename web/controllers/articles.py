@@ -1034,7 +1034,7 @@ def get_rating(full_name_or_article: _FullNameOrArticle) -> tuple[int | float, i
         raise ValueError('Unsupported rate type "%s"' % obj_settings.rating_mode)
 
 
-def is_rating_hidden(full_name_or_article: _FullNameOrArticle, user: _UserType) -> bool:
+def is_rating_hidden(full_name_or_article: _FullNameOrArticle, user: _UserType, *, has_voted: bool | None = None) -> bool:
     """Return whether aggregate and individual rating data must be concealed."""
     article = get_article(full_name_or_article)
     if not article:
@@ -1052,11 +1052,12 @@ def is_rating_hidden(full_name_or_article: _FullNameOrArticle, user: _UserType) 
         return should_hide_rating(visibility_mode, has_voted=False, can_bypass=can_bypass)
     if can_bypass:
         return should_hide_rating(visibility_mode, has_voted=False, can_bypass=True)
-    has_voted = (
-        user is not None
-        and not getattr(user, 'is_anonymous', True)
-        and article.votes.filter(user=user).exists()
-    )
+    if has_voted is None:
+        has_voted = (
+            user is not None
+            and not getattr(user, 'is_anonymous', True)
+            and article.votes.filter(user=user).exists()
+        )
     return should_hide_rating(visibility_mode, has_voted=has_voted, can_bypass=can_bypass)
 
 
@@ -1087,21 +1088,9 @@ def get_visible_rating(full_name_or_article: _FullNameOrArticle, user: _UserType
     return rating, votes, popularity, mode, False
 
 
-# Returns dict {article_id: (rating, votes_count, popularity, mode)}
-def get_all_ratings(articles_qs):
-    category_names = list(
-        articles_qs.values_list("category", flat=True).distinct()
-    )
-    categories_map = {
-        c.name: c for c in Category.objects.filter(name__in=category_names).select_related("_settings")
-    }
-
-    current_site = get_current_site()
-    site_settings = current_site.settings
-    default_settings = Settings.get_default_settings()
-
+def get_vote_stats(votes):
     vote_stats = (
-        Vote.objects
+        votes
         .values("article_id")
         .annotate(
             sum_rate=Coalesce(Sum("rate"), 0.0),
@@ -1111,34 +1100,35 @@ def get_all_ratings(articles_qs):
             good_stars=Count("rate", filter=Q(rate__gte=3))
         )
     )
-    votes_map = {v["article_id"]: v for v in vote_stats}
+    return {v["article_id"]: v for v in vote_stats}
 
+
+def rating_from_stats(rating_mode, votes):
+    votes_count = votes.get("count_rate", 0)
+    if rating_mode == Settings.RatingMode.UpDown:
+        rating_value = votes.get("sum_rate", 0)
+        good = votes.get("good_updown", 0)
+    elif rating_mode == Settings.RatingMode.Stars:
+        rating_value = round(votes.get("avg_rate", 0.0), 1)
+        good = votes.get("good_stars", 0)
+    else:
+        return 0, 0, 0, rating_mode
+    return rating_value, votes_count, round(good / (votes_count or 1) * 100), rating_mode
+
+
+# Returns dict {article_id: (rating, votes_count, popularity, mode)}
+def get_all_ratings(articles_qs):
+    category_names = list(articles_qs.values_list("category", flat=True).distinct())
+    categories_map = {
+        c.name: c for c in Category.objects.filter(name__in=category_names).select_related("_settings")
+    }
+    base_settings = Settings.get_default_settings().merge(get_current_site().settings)
+    votes_map = get_vote_stats(Vote.objects.all())
     results = {}
     for article in articles_qs:
         cat = categories_map.get(article.category)
-        category_settings = getattr(cat, "_settings", None)
-        merged_settings = default_settings.merge(site_settings).merge(category_settings)
-
-        rating_mode = merged_settings.rating_mode
-        votes = votes_map.get(article.id, {})
-
-        if rating_mode == Settings.RatingMode.UpDown:
-            rating_value = votes.get("sum_rate", 0)
-            votes_count = votes.get("count_rate", 0)
-            popularity = round((votes.get("good_updown", 0) / (votes_count or 1)) * 100)
-        elif rating_mode == Settings.RatingMode.Stars:
-            rating_value = round(votes.get("avg_rate", 0.0), 1)
-            votes_count = votes.get("count_rate", 0)
-            popularity = round((votes.get("good_stars", 0) / (votes_count or 1)) * 100)
-        else:
-            rating_value = votes_count = popularity = 0
-
-        results[article.id] = (
-            rating_value,
-            votes_count,
-            popularity,
-            rating_mode,
-        )
+        merged_settings = base_settings.merge(getattr(cat, "_settings", None))
+        results[article.id] = rating_from_stats(merged_settings.rating_mode, votes_map.get(article.id, {}))
 
     return results
 

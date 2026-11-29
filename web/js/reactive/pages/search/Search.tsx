@@ -75,7 +75,7 @@ export const Search: React.FC = () => {
     if (isSearching) {
       return
     }
-    if (!lastSearchText || !searchResults) {
+    if (!lastSearchText || !searchResults || searchResults.cursor === null) {
       return
     }
     setIsSearching(true)
@@ -191,7 +191,7 @@ export const Search: React.FC = () => {
               </Styled.SearchResult>
             )
           })}
-          {searchResults && searchResults.results.length > 0 && searchResults.results.length % 25 === 0 && (
+          {searchResults && searchResults.cursor !== null && (
             <Styled.Button onClick={handleLoadMore} isDisabled={isSearching} disabled={isSearching}>
               {isSearching ? <Styled.Loader color={theme.uiSelectionForeground} /> : 'Ещё результаты'}
             </Styled.Button>
