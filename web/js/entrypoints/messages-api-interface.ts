@@ -7,13 +7,28 @@ import { fetchPageRating, fetchPageVotes } from '../api/rate'
 import { fetchAllTags } from '../api/tags'
 import { fetchAllUsers } from '../api/user'
 
+type MessagePayload = { response: unknown } | { error: unknown }
+
 function onApiMessage(e: MessageEvent) {
   if (!e.data.hasOwnProperty('type') || !e.data.hasOwnProperty('target') || !e.data.hasOwnProperty('callId') || e.data.type !== 'ApiCall') return
+
+  const messageReply = (payload: MessagePayload) => {
+    if (e.source) {
+      e.source.postMessage({
+        type: 'ApiResponse',
+        target: e.data.target,
+        callId: e.data.callId,
+        ...payload
+      }, {
+        targetOrigin: '*',
+      });
+    }
+  }
 
   const availableModules = ['listpages', 'listusers', 'countpages', 'interwiki']
 
   const callModuleWrapper = (module: string, method: string, data: Partial<ModuleRequest>) => {
-    if (!availableModules.includes(module)) throw new Error(`Unexpected or restricted module name: ${module}`)
+    if (!availableModules.includes(module)) messageReply({ error: new Error(`Unexpected or restricted module name: ${module}`) })
     return callModule({ ...data, module, method })
   }
 
@@ -39,20 +54,8 @@ function onApiMessage(e: MessageEvent) {
 
   if (!availableApiCalls.hasOwnProperty(e.data.target)) {
     console.error(`Unexpected ApiCall target: ${e.data.target}`)
+    messageReply({ response: undefined })
     return
-  }
-
-  const messageReply = (payload: any) => {
-    if (e.source) {
-      e.source.postMessage({
-        type: 'ApiResponse',
-        target: e.data.target,
-        callId: e.data.callId,
-        ...payload
-      }, {
-        targetOrigin: '*',
-      });
-    }
   }
 
   availableApiCalls[e.data.target](...e.data.args)
