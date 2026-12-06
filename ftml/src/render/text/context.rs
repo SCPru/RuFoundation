@@ -18,6 +18,7 @@
  * along with this program. If not, see <http://www.gnu.org/licenses/>.
  */
 
+use super::output::TextOutput;
 use crate::data::PageInfo;
 use crate::non_empty_vec::NonEmptyVec;
 use crate::prelude::PageCallbacks;
@@ -33,7 +34,7 @@ pub struct TextContext<'i, 'h, 'e, 't>
 where
     'e: 't,
 {
-    output: String,
+    output: TextOutput,
     info: &'i PageInfo<'i>,
     callbacks: Rc<dyn PageCallbacks>,
     handle: &'h Handle<'t>,
@@ -83,9 +84,10 @@ where
         settings: &'e WikitextSettings,
         table_of_contents: &'e [Element<'t>],
         footnotes: &'e [Vec<Element<'t>>],
+        excerpt_limit: Option<usize>,
     ) -> Self {
         TextContext {
-            output: String::new(),
+            output: TextOutput::new(excerpt_limit),
             info,
             callbacks,
             handle,
@@ -103,8 +105,8 @@ where
 
     // Getters
     #[inline]
-    pub fn buffer(&mut self) -> &mut String {
-        &mut self.output
+    pub fn is_full(&self) -> bool {
+        self.output.is_full()
     }
 
     #[inline]
@@ -226,6 +228,9 @@ where
         if self.invisible() {
             let chars = s.chars().count();
             for _ in 0..chars {
+                if self.is_full() {
+                    break;
+                }
                 self.output.push(' ');
             }
         } else {
@@ -243,14 +248,14 @@ where
 
     #[inline]
     pub fn ends_with_newline(&self) -> bool {
-        self.output.ends_with('\n')
+        self.output.ends_with_newline()
     }
 }
 
 impl<'i, 'h, 'e, 't> From<TextContext<'i, 'h, 'e, 't>> for String {
     #[inline]
     fn from(ctx: TextContext<'i, 'h, 'e, 't>) -> String {
-        ctx.output
+        ctx.output.finish()
     }
 }
 
@@ -260,6 +265,9 @@ where
 {
     #[inline]
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.buffer().write_str(s)
+        // Preserve the full renderer's behavior: formatted writes bypass
+        // invisible mode, but still go through the excerpt's bounded output.
+        self.output.push_str(s);
+        Ok(())
     }
 }

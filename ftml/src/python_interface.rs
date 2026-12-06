@@ -11,7 +11,7 @@ use crate::data::{ExpressionResult, PageRef, PartialPageInfo};
 use crate::includes::{FetchedPage, IncludeRef, NullIncluder};
 use crate::info::VERSION;
 use crate::prelude::*;
-use crate::render::html::HtmlRender;
+use crate::render::html::{HtmlOutput, HtmlRender};
 use crate::render::text::TextRender;
 
 fn page_refs_to_string(refs: &Vec<PageRef>) -> Vec<String> {
@@ -78,6 +78,44 @@ fn render<R: Render>(
         tree.code,
         tree.html,
     )
+}
+
+#[derive(Debug)]
+struct HtmlWithExcerptRender {
+    callbacks: Py<PyAny>,
+    excerpt_limit: usize,
+}
+
+impl Render for HtmlWithExcerptRender {
+    type Output = PyResult<(HtmlOutput, String)>;
+
+    fn render(
+        &self,
+        tree: &SyntaxTree,
+        page_info: &PageInfo,
+        page_callbacks: Rc<dyn PageCallbacks>,
+        settings: &WikitextSettings,
+    ) -> Self::Output {
+        let html = HtmlRender.render(tree, page_info, page_callbacks.clone(), settings);
+        // HTML modules may supply an explicit PageDescription. Only ask after
+        // rendering them, so an explicit description avoids the text walk.
+        let description: Option<String> = Python::with_gil(|py| {
+            self.callbacks
+                .call_method0(py, "get_page_description")?
+                .extract(py)
+        })?;
+        let excerpt = match description {
+            Some(description) if !description.is_empty() => description,
+            _ => TextRender.render_excerpt(
+                tree,
+                page_info,
+                page_callbacks,
+                settings,
+                self.excerpt_limit,
+            ),
+        };
+        Ok((html, excerpt))
+    }
 }
 
 #[pyclass(name = "RenderResult")]
@@ -518,6 +556,10 @@ impl Callbacks {
         return Ok(String::from("?"));
     }
 
+    pub fn get_page_description(&self) -> PyResult<Option<String>> {
+        Ok(None)
+    }
+
     pub fn render_include_not_found(&self, full_name: String) -> PyResult<String> {
         return Ok(format!("UnimplementedIncludeNotFound[{full_name}]").to_string());
     }
@@ -593,6 +635,38 @@ fn render_html(
         code,
         html,
     })
+}
+
+#[pyfunction]
+fn render_html_with_excerpt(
+    mut source: String,
+    callbacks: Py<PyAny>,
+    page_info: &PyPageInfo,
+    mode: String,
+    excerpt_limit: usize,
+) -> PyResult<(PyRenderResult, String)> {
+    let renderer = HtmlWithExcerptRender {
+        callbacks: callbacks.clone(),
+        excerpt_limit,
+    };
+    let (output, included_pages, linked_pages, code, html) = render(
+        &mut source,
+        &renderer,
+        page_info.to_page_info(),
+        callbacks,
+        mode_to_wikitext_mode(mode),
+    );
+    let (html_output, excerpt) = output?;
+    Ok((
+        PyRenderResult {
+            body: html_output.body,
+            included_pages,
+            linked_pages,
+            code,
+            html,
+        },
+        excerpt,
+    ))
 }
 
 #[pyfunction]
@@ -696,6 +770,7 @@ fn collect_code_and_html(
 fn ftml(_py: Python, m: &PyModule) -> PyResult<()> {
     m.add("ftml_version", VERSION.to_string())?;
     m.add_function(wrap_pyfunction!(render_html, m)?)?;
+    m.add_function(wrap_pyfunction!(render_html_with_excerpt, m)?)?;
     m.add_function(wrap_pyfunction!(render_text, m)?)?;
     m.add_function(wrap_pyfunction!(collect_backlinks, m)?)?;
     m.add_function(wrap_pyfunction!(collect_code_and_html, m)?)?;

@@ -30,9 +30,9 @@ def reload_ftml(once=False):
             else:
                 ftml = importlib.reload(ftml)
             _last_ftml_time = cur_time
-        time.sleep(1)
         if once:
             break
+        time.sleep(1)
 
 
 reload_ftml(once=True)

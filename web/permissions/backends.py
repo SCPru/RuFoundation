@@ -1,12 +1,12 @@
 from django.contrib.auth.backends import BaseBackend
 
+from web import threadvars
 from web.models.roles import Role, PermissionsOverrideMixin
 from web.permissions import _ROLE_PERMISSIONS_REPR_CACHE
 
 
 class RolesBackend(BaseBackend):
-    
-    def get_all_permissions(self, user_obj, obj: PermissionsOverrideMixin=None):
+    def _calculate_permissions(self, user_obj, obj: PermissionsOverrideMixin):
         if not user_obj.is_active and not user_obj.is_anonymous:
             return set()
 
@@ -35,6 +35,31 @@ class RolesBackend(BaseBackend):
             perms = obj.override_perms(user_obj, perms, roles_cache)
 
         return perms
+    
+    def get_all_permissions(self, user_obj, obj: PermissionsOverrideMixin=None):
+        request = threadvars.get("current_request")
+
+        if request is None:
+            return self._calculate_permissions(user_obj, obj)
+
+        key = (user_obj, obj)
+
+        try:
+            hash(key)
+        except TypeError:
+            return self._calculate_permissions(user_obj, obj)
+
+        cache = getattr(request, "_role_permissions_cache", None)
+        if cache is None:
+            cache = {}
+            request._role_permissions_cache = cache
+
+        if key not in cache:
+            cache[key] = frozenset(
+                self._calculate_permissions(user_obj, obj)
+            )
+
+        return cache[key]
     
     def has_perm(self, user_obj, perm, obj: PermissionsOverrideMixin=None):
         is_cachable = obj is None or (obj.pk if hasattr(obj, 'pk') else (hasattr(obj, '__hash__') and obj.__hash__ is not None))

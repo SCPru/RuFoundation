@@ -70,6 +70,9 @@ def callbacks_with_context(context):
             }
             return messages.get(message_id, '?')
 
+        def get_page_description(self) -> Optional[str]:
+            return self.context.og_description if self.context else None
+
         @staticmethod
         def get_html_injected_code(html_id: str) -> str:
             return html.get_html_injected_code(html_id)
@@ -234,14 +237,10 @@ def single_pass_render_with_excerpt(source, context: RenderContext, mode='articl
         source = apply_template(source, lambda param: get_this_page_params(page_vars, param))
 
         with threadvars.context():
-            html = ftml.render_html(source, callbacks_with_context(context), page_info_from_context(context), mode)
-        with threadvars.context():
-            text = ftml.render_text(source, callbacks_with_context(context), page_info_from_context(context), mode).body
-
-        text = '\n'.join([x.strip() for x in text.split('\n')])
-        text = re.sub(r'\n+', '\n', text)
-        if len(text) > 384:
-            text = text[:384] + '...'
+            html, text = ftml.render_html_with_excerpt(
+                source, callbacks_with_context(context),
+                page_info_from_context(context), mode, 384,
+            )
 
         return SafeString(html.body), text, None
     except (GeneratorExit, KeyboardInterrupt, SystemExit):

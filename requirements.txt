@@ -1,6 +1,6 @@
 Django==5.2.8
 py7zr==0.21.0
-whitenoise==6.6.0
+whitenoise[brotli]==6.6.0
 django-jazzmin==3.0.1
 Pillow==12.0.0
 python-dotenv==1.0.1

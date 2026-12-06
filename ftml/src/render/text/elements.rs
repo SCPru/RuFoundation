@@ -32,6 +32,9 @@ pub fn render_elements(ctx: &mut TextContext, elements: &[Element]) {
     info!("Rendering elements (length {})", elements.len());
 
     for element in elements {
+        if ctx.is_full() {
+            break;
+        }
         render_element(ctx, element);
     }
 }
@@ -136,7 +139,13 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
             }
 
             for row in &table.rows {
+                if ctx.is_full() {
+                    break;
+                }
                 for (i, cell) in row.cells.iter().enumerate() {
+                    if ctx.is_full() {
+                        break;
+                    }
                     render_elements(ctx, &cell.elements);
 
                     if i < row.cells.len() - 1 {
@@ -151,6 +160,9 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
         }
         Element::TabView(tabs) => {
             for Tab { label, elements } in tabs {
+                if ctx.is_full() {
+                    break;
+                }
                 // Add tab name
                 str_write!(ctx, "{label}");
                 ctx.add_newline();
@@ -185,6 +197,9 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
             }
 
             for item in items {
+                if ctx.is_full() {
+                    break;
+                }
                 match item {
                     ListItem::Elements {
                         elements, hidden, ..
@@ -228,6 +243,9 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
         }
         Element::DefinitionList(items) => {
             for DefinitionListItem { key, value } in items {
+                if ctx.is_full() {
+                    break;
+                }
                 str_write!(ctx, ": ");
                 render_elements(ctx, key);
                 str_write!(ctx, " : ");
@@ -318,6 +336,9 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
 
             // Render footnotes in order.
             for (index, contents) in ctx.footnotes().iter().enumerate() {
+                if ctx.is_full() {
+                    break;
+                }
                 str_write!(ctx, "{}. ", index + 1);
 
                 render_elements(ctx, contents);
@@ -362,6 +383,9 @@ pub fn render_element(ctx: &mut TextContext, element: &Element) {
         Element::LineBreak => ctx.add_newline(),
         Element::LineBreaks(amount) => {
             for _ in 0..amount.get() {
+                if ctx.is_full() {
+                    break;
+                }
                 ctx.add_newline();
             }
         }

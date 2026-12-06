@@ -20,6 +20,7 @@
 
 mod context;
 mod elements;
+mod output;
 
 use self::context::TextContext;
 use self::elements::render_elements;
@@ -48,6 +49,27 @@ impl TextRender {
             settings,
             &[],
             &[],
+            None,
+        )
+    }
+
+    /// Render a normalized description without building the entire plain text.
+    pub fn render_excerpt(
+        &self,
+        tree: &SyntaxTree,
+        page_info: &PageInfo,
+        page_callbacks: Rc<dyn PageCallbacks>,
+        settings: &WikitextSettings,
+        limit: usize,
+    ) -> String {
+        self.render_partial_direct(
+            &tree.elements,
+            page_info,
+            page_callbacks,
+            settings,
+            &tree.table_of_contents,
+            &tree.footnotes,
+            Some(limit),
         )
     }
 
@@ -59,6 +81,7 @@ impl TextRender {
         settings: &WikitextSettings,
         table_of_contents: &[Element],
         footnotes: &[Vec<Element>],
+        excerpt_limit: Option<usize>,
     ) -> String {
         info!(
             "Rendering text (site {}, page {}, category {})",
@@ -79,17 +102,9 @@ impl TextRender {
             settings,
             table_of_contents,
             footnotes,
+            excerpt_limit,
         );
         render_elements(&mut ctx, elements);
-
-        // Remove leading and trailing newlines
-        while ctx.buffer().starts_with('\n') {
-            ctx.buffer().remove(0);
-        }
-
-        while ctx.buffer().ends_with('\n') {
-            ctx.buffer().pop();
-        }
 
         ctx.into()
     }
@@ -113,6 +128,7 @@ impl Render for TextRender {
             settings,
             &tree.table_of_contents,
             &tree.footnotes,
+            None,
         )
     }
 }
