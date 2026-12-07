@@ -21,10 +21,14 @@ from renderer.templates import apply_template
 
 MAX_INCLUDE_LEVEL = 25
 
+_callbacks_class = None
+def _make_callback_with_context():
+    global _callbacks_class
 
-def callbacks_with_context(context):
+    if _callbacks_class:
+        return _callbacks_class
+    
     from ftml import ftml
-
     class CallbacksWithContextImpl(ftml.Callbacks):
         def __init__(self, context: RenderContext):
             super().__init__()
@@ -156,7 +160,13 @@ def callbacks_with_context(context):
             threadvars.put('include_level', current_level-1)
             return True
 
-    return CallbacksWithContextImpl(context)
+    _callbacks_class = CallbacksWithContextImpl
+    return _callbacks_class
+
+
+def callbacks_with_context(context):
+    _callbacks_class = _make_callback_with_context()
+    return _callbacks_class(context)
 
 
 def page_info_from_context(context: RenderContext):
@@ -253,6 +263,7 @@ def single_pass_render_with_excerpt(source, context: RenderContext, mode='articl
         )
         return html, '', None
 
+
 def single_pass_render_text(source, context: RenderContext, mode='article') -> str:
     try:
         from ftml import ftml
@@ -271,6 +282,7 @@ def single_pass_render_text(source, context: RenderContext, mode='article') -> s
     except BaseException as e:
         logging.error(_format_internal_error(context, mode), exc_info=True)
         return ''
+
 
 def single_pass_fetch_backlinks(source, context: RenderContext, mode='system') -> tuple[list[str], list[str]]:
     try:

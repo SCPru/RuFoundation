@@ -1,20 +1,19 @@
+import json
 import logging
-import multiprocessing
+import math
+import queue
 import threading
 import time
-import queue
+from multiprocessing.managers import BaseManager
+
 import requests
-import json
 
 
 REQUESTS_PER_SECOND = 1
+MAX_PENDING_REQUESTS = 256
 
-
-# These default values are used in dev server.
-# When running via multiprocessing, this should be replaced with Manager by calling init() before forking.
 manager = None
-state = None
-lock = None
+broker = None
 
 
 def _is_unknown_site_type(error, sites):
@@ -101,64 +100,116 @@ def fetch_batch(urls):
     return response_by_url
 
 
-def process_batches():
-    global client_requests
+class _Waiter:
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.active = True
+        self.reply = queue.Queue(maxsize=1)
 
-    while True:
-        with lock:
-            current_state = dict(state)
-            state.clear()
 
-        if current_state:
-            logging.info('InterWiki Batch: %s' % repr(list(current_state.keys())))
+class InterwikiBroker:
+    def __init__(self, fetch_batch, interval=1.0, max_pending=256):
+        self._fetch_batch = fetch_batch
+        self._interval = interval
+        self._max_pending = max_pending
+        self._lock = threading.Lock()
+        self._pending = {}
+        self._active_count = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def query(self, url, timeout=10):
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError('InterWiki timeout must be finite and positive')
+
+        waiter = _Waiter(time.monotonic() + timeout)
+        with self._lock:
+            if self._active_count >= self._max_pending:
+                raise RuntimeError('InterWiki: too many pending requests')
+            self._pending.setdefault(url, []).append(waiter)
+            self._active_count += 1
+
+        try:
+            remaining = max(0, waiter.deadline - time.monotonic())
             try:
-                response_by_url = fetch_batch(current_state.keys())
-                for url, response_queues in current_state.items():
-                    for response_queue in response_queues:
-                        response_queue.put(response_by_url[url])
-            except Exception as e:
-                logging.error('InterWiki: Failed to process batch:', exc_info=True)
-                for url, response_queues in current_state.items():
-                    for response_queue in response_queues:
-                        response_queue.put({
-                            'data': None,
-                            'errors': [{
-                                'message': str(e.args[0])
-                            }]
-                        })
+                return waiter.reply.get(timeout=remaining)
+            except queue.Empty:
+                raise RuntimeError(
+                    'InterWiki: unable to fetch translations in %.2f seconds' % timeout
+                ) from None
+        finally:
+            with self._lock:
+                waiter.active = False
+                self._active_count -= 1
+                queued = self._pending.get(url)
+                if queued is not None:
+                    # A batch may have taken this waiter already, while a
+                    # new batch for the same URL is being queued.
+                    try:
+                        queued.remove(waiter)
+                    except ValueError:
+                        pass
+                    if not queued:
+                        del self._pending[url]
 
-        time.sleep(1 / REQUESTS_PER_SECOND)
+    def _process_once(self):
+        with self._lock:
+            batch, self._pending = self._pending, {}
+
+        if not batch:
+            return
+
+        logging.info('InterWiki Batch: %s', list(batch))
+        try:
+            responses = self._fetch_batch(batch.keys())
+        except Exception as exc:
+            logging.exception('InterWiki: Failed to process batch')
+            error = {'data': None, 'errors': [{'message': str(exc)}]}
+            responses = {url: error for url in batch}
+
+        with self._lock:
+            for url, waiters in batch.items():
+                result = responses.get(url, {
+                    'data': None,
+                    'errors': [{'message': 'Missing response for requested URL'}],
+                })
+                for waiter in waiters:
+                    if waiter.active and time.monotonic() < waiter.deadline:
+                        waiter.reply.put_nowait(result)
+        # Drop batch/responses before sleeping. Late responses are discarded.
+
+    def _run(self):
+        while True:
+            try:
+                self._process_once()
+            except Exception:
+                logging.exception('InterWiki: Unexpected batch worker failure')
+            time.sleep(self._interval)
+
+
+class InterwikiManager(BaseManager):
+    pass
+
+
+InterwikiManager.register(
+    'InterwikiBroker', InterwikiBroker, exposed=('query',)
+)
 
 
 def query_interwiki(url, timeout=10):
-    global state, lock, manager
-
-    response_queue = manager.Queue(1)
-
-    with lock:
-        if url in state:
-            state[url].append(response_queue)
-        else:
-            state[url] = manager.list([response_queue])
-
-    try:
-        result = response_queue.get(block=True, timeout=timeout)
-    except queue.Empty:
-        raise RuntimeError('InterWiki: unable to fetch translations in %.2f seconds' % timeout)
-
+    result = broker.query(url, timeout)
     errors = result.get('errors', [])
     if errors:
         raise RuntimeError('InterWiki: Error: %s' % errors[0]['message'])
-    else:
-        return result['data']
+    return result['data']
 
 
 def init():
-    global state, lock, manager
+    global manager, broker
 
-    manager = multiprocessing.Manager()
-    lock = manager.RLock()
-    state = manager.dict()
-
-    t = threading.Thread(target=process_batches, daemon=True)
-    t.start()
+    manager = InterwikiManager()
+    manager.start()
+    broker = manager.InterwikiBroker(
+        fetch_batch,
+        interval=1 / REQUESTS_PER_SECOND,
+        max_pending=MAX_PENDING_REQUESTS,
+    )

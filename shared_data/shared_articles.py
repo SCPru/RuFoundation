@@ -43,7 +43,6 @@ def reload_once(site):
     db_articles_qs = (
         Article.objects
         .prefetch_related(
-            'votes',
             'tags',
             'tags__category',
             'authors',
