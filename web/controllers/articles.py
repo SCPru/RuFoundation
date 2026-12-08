@@ -1,10 +1,10 @@
-from multiprocessing import Value
 import unicodedata
 import shutil
 import datetime
 import re
 import os.path
 
+from copy import copy
 from pathlib import Path
 from typing import Optional, Union, Sequence, Tuple, Dict
 
@@ -13,6 +13,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.db import transaction
 from django.db.models import QuerySet, Sum, Avg, Count, Max, IntegerField, Q, F
 from django.db.models.functions import Coalesce
+from django.utils import timezone
 
 import renderer
 from web.events import EventBase
@@ -1156,28 +1157,45 @@ class VotedTooSoonError(RuntimeError):
 
 
 def add_vote(full_name_or_article: _FullNameOrArticle, user: _UserType, rate: int | float | None):
+    if user is None or user.is_anonymous:
+        raise ValueError('User must be authenticated to vote')
+
     article = get_article(full_name_or_article)
 
-    old_vote_query = Vote.objects.filter(article=article, user=user)
-    old_vote = old_vote_query.first()
-    old_vote_query.delete()
+    with transaction.atomic():
+        # temporarily disabled
+        # if not user.is_staff and not user.is_superuser and not old_vote:
+        #     last_vote_of_this_user = Vote.objects.filter(user=user).order_by('-id').first()
+        #     if last_vote_of_this_user and last_vote_of_this_user.date:
+        #         time_since = datetime.datetime.utcnow().replace(tzinfo=datetime.timezone.utc) - last_vote_of_this_user.date
+        #         time_total = datetime.timedelta(minutes=3)
+        #         if time_since < time_total:
+        #             time_left = time_total - time_since
+        #             raise VotedTooSoonError('Voting too soon (at least 5 minutes between votes expected)', time_left=time_left.seconds, time_total=time_total.seconds)
 
-    # temporarily disabled
-    if False and not user.is_staff and not user.is_superuser and not old_vote:
-        last_vote_of_this_user = Vote.objects.filter(user=user).order_by('-id').first()
-        if last_vote_of_this_user and last_vote_of_this_user.date:
-            time_since = datetime.datetime.utcnow().replace(tzinfo=datetime.timezone.utc) - last_vote_of_this_user.date
-            time_total = datetime.timedelta(minutes=3)
-            if time_since < time_total:
-                time_left = time_total - time_since
-                raise VotedTooSoonError('Voting too soon (at least 5 minutes between votes expected)', time_left=time_left.seconds, time_total=time_total.seconds)
+        votes = Vote.objects.select_for_update()
+        if rate is None:
+            old_vote = votes.filter(article=article, user=user).first()
+            if old_vote is not None:
+                Vote.objects.filter(pk=old_vote.pk).delete()
+            OnVote(user, article, old_vote, None).emit()
+            return
 
-    new_vote = None
-    if rate is not None:
-        new_vote = Vote(article=article, user=user, rate=rate, role=user.vote_role)
-        new_vote.save()
+        vote, created = votes.get_or_create(
+            article=article,
+            user=user,
+            defaults={'rate': rate, 'role': user.vote_role},
+        )
 
-    OnVote(user, article, old_vote, new_vote).emit()
+        old_vote = None
+        if not created:
+            old_vote = copy(vote)
+            vote.rate = rate
+            vote.role = user.vote_role
+            vote.date = timezone.now()
+            vote.save()
+
+        OnVote(user, article, old_vote, vote).emit()
     
 
 
