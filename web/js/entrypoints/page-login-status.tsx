@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Paths } from '~reactive/paths'
 import { UserData } from '../api/user'
 import useConstCallback from '../util/const-callback'
-import { DEFAULT_AVATAR } from '../util/user-view'
+import { getAvatarThumbnail } from '../util/user-view'
 
 interface Props {
   user: UserData
@@ -57,7 +57,7 @@ const PageLoginStatus: React.FC<Props> = ({ user, notificationCount }: Props) =>
       <>
         <span className="printuser w-user">
           <a href={`/-/profile`}>
-            <img className="small" src={user.avatar || DEFAULT_AVATAR} alt={user.username} />
+            <img className="small" src={getAvatarThumbnail(user)} alt={user.username} />
           </a>
           {user.username}
         </span>

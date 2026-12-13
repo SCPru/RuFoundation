@@ -75,12 +75,13 @@ def clear_user_role_caches(user: User):
             request.__dict__.pop(key, None)
 
 
-def build_profile_context(request, target: User, **forms):
+def build_profile_context(request, target: User, *, preview=False, **forms):
     if target.type == User.UserType.Wikidot:
         avatar = settings.WIKIDOT_AVATAR
         displayname = 'wd:' + target.wikidot_username
     else:
-        avatar = target.get_avatar(default=settings.DEFAULT_AVATAR)
+        get_avatar = target.get_avatar_thumbnail if preview else target.get_avatar
+        avatar = get_avatar(default=settings.DEFAULT_AVATAR)
         displayname = target.username
 
     showcase = target.showcase
@@ -144,7 +145,7 @@ def get_status_items(user: User):
 
 
 def render_profile_preview(request, target: User):
-    return render_to_string('profile/_preview.html', build_profile_context(request, target), request=request)
+    return render_to_string('profile/_preview.html', build_profile_context(request, target, preview=True), request=request)
 
 
 def status_snapshot(user: User):

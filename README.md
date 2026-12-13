@@ -39,6 +39,20 @@ You can change it with given environment variables.
 - Run `python manage.py createsuperuser --username Admin --email "" --skip-checks`
 - Follow instructions in terminal
 
+## User avatars
+
+Avatars are center-cropped to a square and saved as WebP, up to 512×512 without
+upscaling. A separate 64×64 thumbnail uses the same crop. Migration `0082`
+automatically re-encodes all existing avatars, including previously generated
+WebP files, and keeps the original files for old links. Ensure the media volume
+is mounted when running `python manage.py migrate`. To retry missing files or
+restore thumbnails, run `python manage.py optimize_avatars`.
+
+Both sizes are served under `/local--files/-/users/avatars/`. If nginx serves
+`/local--files/` from `files/symlinks/`, the existing `-` directory symlink
+covers both sizes, including new uploads. Mount the whole `files/` directory
+so the relative link to `../-` resolves.
+
 ## Seeding the database
 
 To start working, the following objects are required:

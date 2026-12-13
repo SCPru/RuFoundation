@@ -18,6 +18,7 @@ from django.db import models
 from django.conf import settings
 
 import web.fields
+from web.fields.avatars import AVATAR_DIR, AvatarField
 from web.models.roles import RolesMixin
 
 
@@ -66,7 +67,7 @@ class User(AbstractUser, RolesMixin):
 
     type = models.TextField('Тип', choices=UserType.choices, default=UserType.Normal)
 
-    avatar = models.ImageField('Аватар', null=True, blank=True, upload_to='-/users')
+    avatar = AvatarField('Аватар', null=True, blank=True, upload_to=AVATAR_DIR)
     bio = models.TextField('Описание', blank=True)
 
     api_key = models.CharField('Апи-ключ', unique=True, blank=True, null=True, max_length=67)
@@ -101,9 +102,10 @@ class User(AbstractUser, RolesMixin):
             self.is_forum_reactions_disabled = False
 
     def get_avatar(self, default=None):
-        if self.avatar:
-            return '/local--files/%s' % self.avatar
-        return default
+        return self.avatar.url if self.avatar else default
+
+    def get_avatar_thumbnail(self, default=None):
+        return self.avatar.thumbnail_url if self.avatar else default
 
     def __str__(self):
         if self.type == User.UserType.Wikidot:

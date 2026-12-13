@@ -121,7 +121,7 @@ def render_user_to_html(user: _UserType, avatar=True, hover=True, interactive=Tr
         user_avatar = settings.WIKIDOT_AVATAR
         displayname = 'wd:'+user.wikidot_username
     else:
-        user_avatar = user.get_avatar(default=settings.DEFAULT_AVATAR)
+        user_avatar = user.get_avatar_thumbnail(default=settings.DEFAULT_AVATAR)
         displayname = user.username
 
     return render_template_from_string(
@@ -198,6 +198,7 @@ class UserJSON(JSONInterface):
     username: Optional[str]=None
     isActive: bool=True
     avatar: Optional[str]=None
+    avatarThumbnail: Optional[str]=None
     showAvatar: bool=False
     admin: bool=False
     staff: bool=False
@@ -222,6 +223,7 @@ def render_user_to_json(user: _UserType, show_avatar=True, skip_perms=False):
         username=user.username,
         isActive=user.is_active,
         avatar=user.get_avatar(),
+        avatarThumbnail=user.get_avatar_thumbnail(),
         showAvatar=show_avatar,
         admin=user.is_superuser,
         staff=user.is_staff,

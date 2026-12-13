@@ -4,6 +4,7 @@ export interface UserData {
   type: 'system' | 'anonymous' | 'bot' | 'normal' | 'wikidot'
   id?: number
   avatar?: string
+  avatarThumbnail?: string
   name: string
   username: string
   showAvatar: boolean

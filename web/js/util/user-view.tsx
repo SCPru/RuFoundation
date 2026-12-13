@@ -5,6 +5,10 @@ export const ANON_AVATAR = '/-/static/images/anon_avatar.png'
 export const DEFAULT_AVATAR = '/-/static/images/default_avatar.png'
 export const WIKIDOT_AVATAR = '/-/static/images/wikidot_avatar.png'
 
+export function getAvatarThumbnail(user: UserData) {
+  return user.type === 'wikidot' ? WIKIDOT_AVATAR : user.avatarThumbnail || user.avatar || DEFAULT_AVATAR
+}
+
 interface Props {
   data: UserData
   avatarHover?: boolean
@@ -32,13 +36,11 @@ const UserView: React.FC<Props> = ({ data, avatarHover, hideAvatar }) => {
     )
   }
 
-  let avatar = data.type === 'wikidot' ? WIKIDOT_AVATAR : data.avatar || DEFAULT_AVATAR
-
   return (
     <span className={`printuser w-user ${avatarHover !== false ? 'avatarhover' : ''}`} data-user-id={data.id} data-user-name={data.username}>
       {data.showAvatar && !hideAvatar && (
         <a href={`/-/users/${data.id}-${encodeURIComponent(data.username)}`}>
-          <img className="small" src={avatar} alt={data.name} />
+          <img className="small" src={getAvatarThumbnail(data)} alt={data.name} />
         </a>
       )}
       &nbsp;

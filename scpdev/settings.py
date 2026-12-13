@@ -229,6 +229,7 @@ WIKIDOT_AVATAR = '/-/static/images/wikidot_avatar.png'
 mimetypes.add_type('text/css', '.css', True)
 mimetypes.add_type('text/javascript', '.js', True)
 mimetypes.add_type('image/svg+xml', '.svg', True)
+mimetypes.add_type('image/webp', '.webp', True)
 
 
 ARTICLE_IMPORT_REPLACE_CONFIG = {}
@@ -293,7 +294,7 @@ LOGGING = {
 
 
 JAZZMIN_SETTINGS = {
-    "user_avatar": "get_avatar",
+    "user_avatar": "get_avatar_thumbnail",
 
     'site_title': 'RuFoundation',
     'site_brand': 'Админка',
