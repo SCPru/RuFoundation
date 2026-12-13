@@ -1,4 +1,4 @@
-from django.http import HttpRequest
+from django.http import HttpRequest, JsonResponse, HttpResponse
 
 from shared_data import shared_users
 from . import APIView, APIError
@@ -8,7 +8,7 @@ from web.models import ActionLogEntry
 
 class AllUsersView(APIView):
     def get(self, request: HttpRequest):
-        return self.render_json(200, shared_users.get_all_users())
+        return HttpResponse(shared_users.get_all_users_json(), status=200, content_type='application/json')
 
 
 class AdminSusActivityApiView(APIView):

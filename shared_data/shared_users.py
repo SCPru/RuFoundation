@@ -1,3 +1,4 @@
+import json
 import logging
 import multiprocessing
 import threading
@@ -24,14 +25,14 @@ def background_reload():
         try:
             with threadvars.context():
                 logging.info('Shared worker (%s): Reloading users', threading.current_thread().ident)
-                state['all_users'] = [
+                state['all_users_json'] = json.dumps([
                     render_user_to_json(user)
                     for user in User.objects.prefetch_related(
                         'roles',
                         'roles__permissions',
                         'roles__restrictions',
                     ).iterator(chunk_size=500)
-                ]
+                ])
                 logging.info('Shared worker (%s): Finished reloading users', threading.current_thread().ident)
             time.sleep(BACKGROUND_RELOAD_DELAY)
         except Exception as e:
@@ -39,10 +40,9 @@ def background_reload():
             time.sleep(BACKGROUND_RELOAD_DELAY / 2)
 
 
-def get_all_users():
+def get_all_users_json():
     global state
-
-    return state.get('all_users', [])
+    return state.get('all_users_json', '')
 
 
 def init():
