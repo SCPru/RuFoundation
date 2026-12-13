@@ -1,3 +1,4 @@
+import logging
 from io import BytesIO
 from uuid import uuid4
 
@@ -13,6 +14,9 @@ from PIL import Image, ImageOps, ImageSequence
 AVATAR_DIR = '-/users/avatars'
 MAX_AVATAR_SIDE = 512
 THUMBNAIL_SIZE = (64, 64)
+MAX_FRAMES = 300
+
+logger = logging.getLogger(__name__)
 
 
 def _webp(frames, durations, loop):
@@ -24,21 +28,27 @@ def _webp(frames, durations, loop):
     return output.getvalue()
 
 
-def _read_frames(image):
+def _read_frames(image, filename):
     frames, durations = [], []
-    pixels = 0
+    # A GIF can extend the canvas on later frames. WebP requires a single
+    # canvas size, so use the initial logical screen for the whole animation
+    canvas = image.size
+    side = min(*canvas, MAX_AVATAR_SIDE)
     # Only treat animation formats as sequences, not e.g. multipage TIFF files
-    sequence = ImageSequence.Iterator(image) if image.format in ('GIF', 'PNG', 'WEBP') else [image]
+    animated_format = image.format in ('GIF', 'PNG', 'WEBP')
+    sequence = ImageSequence.Iterator(image) if animated_format else [image]
     for frame in sequence:
-        # Bound total decoding work and the memory held by animated WebP
-        pixels += frame.width * frame.height
-        if pixels > 50_000_000 or len(frames) >= 200:
-            raise ValidationError('Аватар должен содержать не более 200 кадров и 50 мегапикселей суммарно.')
+        if len(frames) == MAX_FRAMES:
+            logger.warning('Анимация аватара %r обрезана до первых %d кадров.', filename, MAX_FRAMES)
+            break
         if frame.format == 'JPEG':
             frame.draft('RGB', (MAX_AVATAR_SIDE, MAX_AVATAR_SIDE))
-        side = min(frame.width, frame.height, MAX_AVATAR_SIDE)
-        converted = frame.convert('RGBA' if frame.has_transparency_data else 'RGB')
-        resized = ImageOps.fit(converted, (side, side), Image.Resampling.LANCZOS)
+        if animated_format and frame.size != canvas:
+            frame = frame.crop((0, 0, *canvas))
+        mode = 'RGBA' if frame.has_transparency_data else 'RGB'
+        if frame.mode != mode:
+            frame = frame.convert(mode)
+        resized = ImageOps.fit(frame, (side, side), Image.Resampling.LANCZOS)
         ImageOps.exif_transpose(resized, in_place=True)
         resized.info.clear()
         frames.append(resized)
@@ -53,11 +63,11 @@ class AvatarUpload(ContentFile):
         try:
             with Image.open(source) as image:
                 loop = image.info.get('loop', 0)
-                frames, durations = _read_frames(image)
+                frames, durations = _read_frames(image, getattr(source, 'name', None))
             super().__init__(_webp(frames, durations, loop), name=f'{uuid4().hex}.webp')
             thumbnails = [frame.resize(THUMBNAIL_SIZE, Image.Resampling.LANCZOS) for frame in frames]
             self.thumbnail = ContentFile(_webp(thumbnails, durations, loop))
-        except (OSError, ValueError, OverflowError, SyntaxError, Image.DecompressionBombError) as exc:
+        except (OSError, ValueError, OverflowError, SyntaxError, RuntimeError, Image.DecompressionBombError) as exc:
             raise ValidationError('Не удалось обработать изображение аватара.') from exc
 
 
@@ -71,7 +81,7 @@ class AvatarFile(ImageFieldFile):
     def thumbnail_name(self):
         # Legacy uploads are flat files in -/users. Avoid a stat per rendered user
         if self.name and self.name.startswith(AVATAR_DIR + '/'):
-            return self.name.removesuffix('.webp') + '.64.webp'
+            return thumbnail_name(self.name)
         return None
 
     @property
@@ -106,3 +116,7 @@ class AvatarField(models.ImageField):
         if avatar and not avatar._committed and not isinstance(avatar.file, AvatarUpload):
             avatar.file = AvatarUpload(avatar.file)
         return avatar
+
+
+def thumbnail_name(name):
+    return name.removesuffix('.webp') + '.64.webp'

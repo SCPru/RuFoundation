@@ -42,11 +42,15 @@ You can change it with given environment variables.
 ## User avatars
 
 Avatars are center-cropped to a square and saved as WebP, up to 512×512 without
-upscaling. A separate 64×64 thumbnail uses the same crop. Migration `0082`
-automatically re-encodes all existing avatars, including previously generated
-WebP files, and keeps the original files for old links. Ensure the media volume
-is mounted when running `python manage.py migrate`. To retry missing files or
-restore thumbnails, run `python manage.py optimize_avatars`.
+upscaling. A separate 64×64 thumbnail uses the same crop. Animations longer
+than 300 frames are trimmed to the first 300 frames with a log warning.
+
+Mount the media volume when running `python manage.py migrate`. Migration
+`0083` applies the same rules to existing avatars, including oversized WebP
+files and images skipped by `0082`. Both migrations preserve the original
+files and skip completed WebP pairs. Run
+`python manage.py optimize_avatars` to regenerate missing thumbnails or
+retry conversion after restoring a missing original.
 
 Both sizes are served under `/local--files/-/users/avatars/`. If nginx serves
 `/local--files/` from `files/symlinks/`, the existing `-` directory symlink

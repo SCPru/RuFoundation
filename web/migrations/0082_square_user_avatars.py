@@ -8,11 +8,11 @@ from web.controllers.avatars import optimize_avatars
 def reencode_avatars(apps, schema_editor):
     User = apps.get_model('web', 'User')
     users = User.objects.using(schema_editor.connection.alias)
-    optimize_avatars(users, logging.warning, reencode_all=True)
+    optimize_avatars(users, logging.warning)
 
 
 class Migration(migrations.Migration):
-    atomic = False
+    atomic = True
 
     dependencies = [
         ('web', '0081_alter_user_avatar'),
