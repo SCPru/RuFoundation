@@ -16,6 +16,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 
 import renderer
+from web import threadvars
 from web.events import EventBase
 from web.controllers import notifications, media
 from web.models.articles import Article, ArticleLogEntry, ArticleVersion, Category, ExternalLink, Tag, TagsCategory, Vote
@@ -1367,12 +1368,17 @@ def fetch_articles_by_names(original_names):
 def get_hidden_categories_for(user: _UserType=None) -> list[Category]:
     if user is None:
         user = AnonymousUser()
-    all_categories = Category.objects.all()
-    hidden_categories = []
-    for category in all_categories:
-        if not user.has_perm('roles.view_articles', category):
-            hidden_categories.append(category)
-    return hidden_categories
+    request = threadvars.get('current_request')
+    if request is not None:
+        cache = request.__dict__.setdefault('_hidden_categories_cache', {})
+        key = (get_current_site(required=False), user)
+        if key in cache:
+            return cache[key].copy()
+
+    hidden = [c for c in Category.objects.all() if not user.has_perm('roles.view_articles', c)]
+    if request is not None:
+        cache[key] = hidden.copy()
+    return hidden
 
 
 def get_authors(full_name_or_article):

@@ -1,4 +1,5 @@
 from django.contrib.auth.backends import BaseBackend
+from django.db.models import prefetch_related_objects
 
 from web import threadvars
 from web.models.roles import Role, PermissionsOverrideMixin
@@ -6,18 +7,31 @@ from web.permissions import _ROLE_PERMISSIONS_REPR_CACHE
 
 
 class RolesBackend(BaseBackend):
+    def _get_roles(self, user_obj):
+        request = threadvars.get('current_request')
+        if request is not None:
+            cache = request.__dict__.setdefault('_roles_cache', {})
+            if user_obj in cache:
+                return cache[user_obj]
+        elif hasattr(user_obj, '_roles_cache'):
+            return user_obj._roles_cache
+
+        roles = [Role.get_or_create_default_role()]
+        if not user_obj.is_anonymous:
+            roles.append(Role.get_or_create_registered_role())
+            roles.extend(user_obj.roles.all().order_by('-index'))
+        if request is not None:
+            prefetch_related_objects(roles, 'permissions', 'restrictions')
+            cache[user_obj] = roles
+        else:
+            user_obj._roles_cache = roles
+        return roles
+
     def _calculate_permissions(self, user_obj, obj: PermissionsOverrideMixin):
         if not user_obj.is_active and not user_obj.is_anonymous:
             return set()
 
-        roles_cache = getattr(user_obj, '_roles_cache', None)
-        if roles_cache is None:
-            roles_cache = [Role.get_or_create_default_role()]
-            if not user_obj.is_anonymous:
-                roles_cache.append(Role.get_or_create_registered_role())
-                roles_cache.extend(user_obj.roles.all().order_by('-index'))
-            user_obj._roles_cache = roles_cache
-
+        roles_cache = self._get_roles(user_obj)
         perms = set()
         has_override = isinstance(obj, PermissionsOverrideMixin)
 
@@ -62,21 +76,23 @@ class RolesBackend(BaseBackend):
         return cache[key]
     
     def has_perm(self, user_obj, perm, obj: PermissionsOverrideMixin=None):
-        is_cachable = obj is None or (obj.pk if hasattr(obj, 'pk') else (hasattr(obj, '__hash__') and obj.__hash__ is not None))
-        if is_cachable and hasattr(user_obj, '_roles_perms_cache') and (obj, perm) in user_obj._roles_perms_cache:
-            return user_obj._roles_perms_cache[(obj, perm)]
-        else:
-            user_obj._roles_perms_cache = {}
+        # During a request get_all_permissions already caches the result per user and object
+        # A cache on the user itself can outlive that request
+        cache_on_user = threadvars.get('current_request') is None
+        if cache_on_user:
+            try:
+                hash(obj)
+            except TypeError:
+                cache_on_user = False
+            else:
+                cache = getattr(user_obj, '_roles_perms_cache', {})
+                if (obj, perm) in cache:
+                    return cache[obj, perm]
+
         all_perms = self.get_all_permissions(user_obj, obj)
-        if perm in _ROLE_PERMISSIONS_REPR_CACHE:
-            for role_perm in _ROLE_PERMISSIONS_REPR_CACHE[perm]:
-                if role_perm in all_perms:
-                    if is_cachable:
-                        user_obj._roles_perms_cache[(obj, perm)] = True
-                    return True
-        result = perm in all_perms
-        if is_cachable:
-            user_obj._roles_perms_cache[(obj, perm)] = result
+        result = perm in all_perms or any(p in all_perms for p in _ROLE_PERMISSIONS_REPR_CACHE.get(perm, ()))
+        if cache_on_user:
+            user_obj._roles_perms_cache = {(obj, perm): result}
         return result
     
     def has_module_perms(self, user_obj, app_label):

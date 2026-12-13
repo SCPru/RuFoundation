@@ -13,7 +13,7 @@ from web.controllers import articles
 from web.models.users import User
 from web.models.articles import Article, ArticleLogEntry
 from web.models.settings import Settings
-from django.db.models import Q, Value as V, F, Count, Sum, Avg, Case, When, IntegerField, FloatField
+from django.db.models import Q, Value as V, F, Count, Sum, Avg, Case, When, Exists, OuterRef, IntegerField, FloatField
 from django.db.models.functions import Random, Coalesce, Round, Cast 
 from web import threadvars
 from web.types import _ArticleType
@@ -130,7 +130,7 @@ def get_page_vars(page: _ArticleType)-> dict[str, str] | LazyDict:
         'rating_votes': lambda: str(get_rating('votes')),
         'current_user_voted': lambda: 'True' if page.votes.filter(user=current_user).exists() else 'False',
         'popularity': lambda: str(get_rating('popularity')),
-        'revisions': lambda: str(len(ArticleLogEntry.objects.filter(article=page))),
+        'revisions': lambda: str(ArticleLogEntry.objects.filter(article=page).count()),
         'created_by': lambda: ' '.join([f'[[span]]{render_user_to_text(author)}[[/span]]' for author in get_authors()]),
         'created_by_linked': get_created_by_linked(False),
         'created_by_linked_plain': get_created_by_linked(True),
@@ -245,7 +245,11 @@ def query_pages(article: Article, params: dict[str, str], viewer=None, path_para
         select_related.append('parent')
 
     q = Article.objects.select_related(*select_related)
-    q = q.prefetch_related(*prefetch_related).distinct()
+    q = q.prefetch_related(*prefetch_related)
+    # Tag existence checks don't multiply article rows. Keep DISTINCT for other joins
+    uses_authors = parsed_params.has_type(param.CreatedBy) or (sorting_param and sorting_param.column == 'created_by')
+    if not has_tags or uses_authors:
+        q = q.distinct()
     q = q.exclude(category__in=hidden_categories)
 
     # detect required annotations and annotate if needed
@@ -302,12 +306,18 @@ def query_pages(article: Article, params: dict[str, str], viewer=None, path_para
             case param.ExactTags(tags=tags):
                 q = q.filter(tags__in=tags).annotate(num_tags=Count('tags', distinct=True)).filter(num_tags=len(tags))
             case param.Tags(required=required, present=present, absent=absent):
-                if required:
-                    q = q.filter(tags__in=required).annotate(num_required_tags=Count('tags', distinct=True, filter=Q(tags__in=required))).filter(num_required_tags=len(required))
+                links = Article.tags.through.objects.filter(article_id=OuterRef('pk'))
+                required_ids = [tag.pk for tag in required]
+                if len(required_ids) == 1:
+                    q = q.filter(Exists(links.filter(tag_id=required_ids[0])))
+                elif required_ids:
+                    # The through table is unique on (article_id, tag_id)
+                    matches = links.filter(tag_id__in=required_ids).values('article_id')
+                    q = q.filter(Exists(matches.annotate(n=Count('tag_id')).filter(n=len(required_ids))))
                 if present:
-                    q = q.filter(tags__in=present)
+                    q = q.filter(Exists(links.filter(tag_id__in=[tag.pk for tag in present])))
                 if absent:
-                    q = q.filter(~Q(tags__in=absent))
+                    q = q.filter(~Exists(links.filter(tag_id__in=[tag.pk for tag in absent])))
             case param.Category(allowed=allowed, not_allowed=not_allowed):
                 if allowed:
                     q = q.filter(category__in=allowed)
@@ -406,10 +416,13 @@ def query_pages(article: Article, params: dict[str, str], viewer=None, path_para
     else:
         q = q[requested_offset:]
 
-    total_pages = q.count()
+    # A bounded first page already contains the entire result, including any offset
+    fits_on_first_page = requested_page == 1 and requested_limit is not None and requested_limit <= requested_per_page
+    total_pages = len(q) if fits_on_first_page and not always_query else q.count()
 
     if allow_pagination:
-        q = q[(requested_page - 1) * requested_per_page:requested_page * requested_per_page]
+        if not fits_on_first_page:
+            q = q[(requested_page - 1) * requested_per_page:requested_page * requested_per_page]
         page_index += (requested_page - 1) * requested_page
         pagination_page = requested_page
         pagination_total_pages = int(math.ceil(total_pages / requested_per_page))

@@ -12,6 +12,7 @@ from django.views import View
 
 from renderer import single_pass_render
 from renderer.parser import RenderContext
+from web import threadvars
 from web.controllers import forum_reactions
 from web.controllers.logging import add_action_log
 from web.forms import ModeratorUserPublicInfoForm, ModeratorUserRolesForm, ModeratorUserStatusForm, UserProfileForm
@@ -68,6 +69,10 @@ def can_manage_profile_roles(manager: User, target: User):
 def clear_user_role_caches(user: User):
     for key in ['operation_index', 'vote_role', 'name_tails', 'showcase', '_roles_cache', '_roles_perms_cache']:
         user.__dict__.pop(key, None)
+    request = threadvars.get('current_request')
+    if request is not None:
+        for key in ['_roles_cache', '_role_permissions_cache', '_hidden_categories_cache']:
+            request.__dict__.pop(key, None)
 
 
 def build_profile_context(request, target: User, **forms):
