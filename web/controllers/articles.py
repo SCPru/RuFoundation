@@ -25,7 +25,6 @@ from web.models.site import get_current_site
 from web.models.users import User
 from web.models.forum import ForumThread, ForumPost
 from web.models.roles import Role
-from web.util import lock_table
 from web.types import _UserType, _FullNameOrArticle, _FullNameOrCategory, _FullNameOrTag, _UserIdOrUser
 
 
@@ -164,6 +163,11 @@ def create_article(full_name: str, user: _UserType=None) -> Article:
     return article
 
 
+def _lock_article_for_revision(article: Article) -> None:
+    # Serialize version creation and revision numbering even when the log is empty.
+    Article.objects.select_for_update(no_key=True).only('pk').get(pk=article.pk)
+
+
 # Adds log entry to article
 def add_log_entry(full_name_or_article: _FullNameOrArticle, log_entry: ArticleLogEntry):
     article = get_article(full_name_or_article)
@@ -171,22 +175,19 @@ def add_log_entry(full_name_or_article: _FullNameOrArticle, log_entry: ArticleLo
         raise ValueError(f'Article {full_name_or_article} does not found')
 
     with transaction.atomic():
-        with lock_table(ArticleLogEntry):
-            # this black magic forces lock of ArticleLogEntry table on this article id,
-            # so that two concurrent log entries wait for each other and are not violating unique constraint on rev_number.
-            current_log = ArticleLogEntry.objects.select_related('article')\
-                                                 .select_for_update()\
-                                                 .filter(article=article)
-            max_rev_number = current_log.aggregate(max=Max('rev_number')).get('max')
-            if max_rev_number is None:
-                max_rev_number = -1
-            log_entry.rev_number = max_rev_number + 1
-            log_entry.save()
+        _lock_article_for_revision(article)
 
-            OnEditArticle(log_entry.user, article, log_entry).emit()
+        max_rev = ArticleLogEntry.objects.filter(
+            article=article
+        ).aggregate(max_rev=Max('rev_number', default=-1))['max_rev']
 
-            article.updated_at = log_entry.created_at
-            article.save()
+        log_entry.rev_number = max_rev + 1
+        log_entry.save()
+
+        OnEditArticle(log_entry.user, article, log_entry).emit()
+
+        article.updated_at = log_entry.created_at
+        article.save(update_fields=['updated_at'])
 
 
 # Gets all log entries of article, sorted
@@ -210,11 +211,13 @@ def get_log_entries_paged(full_name_or_article: _FullNameOrArticle, c_from: int,
 
 
 # Revert all revisions to specific revision
+@transaction.atomic
 def revert_article_version(full_name_or_article: _FullNameOrArticle, rev_number: int, user: _UserType=None):
     article = get_article(full_name_or_article)
     if not article:
         raise ValueError(f'Article {full_name_or_article} does not found')
-    
+
+    _lock_article_for_revision(article)
     pref_full_name = get_full_name(full_name_or_article)
 
     new_props = {}
@@ -543,10 +546,13 @@ def revert_article_version(full_name_or_article: _FullNameOrArticle, rev_number:
 
 
 # Creates new article version for specified article
+@transaction.atomic
 def create_article_version(full_name_or_article: _FullNameOrArticle, source: str, user: _UserType = None, comment: str='') -> ArticleVersion:
     article = get_article(full_name_or_article)
     if not article:
         raise ValueError(f'Article {full_name_or_article} does not found')
+
+    _lock_article_for_revision(article)
     is_new = get_latest_version(article) is None
     version = ArticleVersion(
         article=article,
