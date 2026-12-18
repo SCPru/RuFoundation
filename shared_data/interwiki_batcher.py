@@ -1,16 +1,21 @@
 import json
 import logging
-import math
-import queue
 import threading
 import time
+from collections import OrderedDict
+from itertools import islice
 from multiprocessing.managers import BaseManager
+from typing import NamedTuple
 
 import requests
 
 
 REQUESTS_PER_SECOND = 1
 MAX_PENDING_REQUESTS = 256
+MAX_BATCH_SIZE = 32
+MAX_CACHED_PAGES = 8192
+CACHE_TTL = 60 * 60
+RETRY_DELAY = 60
 
 manager = None
 broker = None
@@ -72,7 +77,7 @@ def fetch_batch(urls):
             }
         })
 
-    base_result = requests.post(
+    response = requests.post(
         'https://api.crom.avn.sh/graphql',
         data=json.dumps(queries),
         headers={
@@ -80,7 +85,9 @@ def fetch_batch(urls):
             'Accept': 'application/json'
         },
         timeout=10
-    ).json()
+    )
+    response.raise_for_status()
+    base_result = response.json()
 
     sites_response = base_result[0]
     sites_data = sites_response.get('data')
@@ -100,82 +107,97 @@ def fetch_batch(urls):
     return response_by_url
 
 
-class _Waiter:
-    def __init__(self, deadline):
-        self.deadline = deadline
-        self.active = True
-        self.reply = queue.Queue(maxsize=1)
+class InterwikiResult(NamedTuple):
+    urls: tuple[str, ...] = ()
+    sites: tuple[dict, ...] = ()
+    pending: bool = False
+
+
+def _parse_result(response):
+    if response.get('errors'):
+        raise ValueError('Crom returned GraphQL errors')
+    data = response['data']
+    sites = data['sites']
+    if not isinstance(sites, list) or not sites:
+        raise ValueError('Invalid site catalog')
+    for site in sites:
+        if 'type' not in site or not all(isinstance(site[key], str) for key in ('url', 'language', 'displayName')):
+            raise ValueError('Invalid site')
+
+    page = data['page']
+    urls = set()
+    if page is not None:
+        urls.update(item['url'] for item in page['translations'])
+        original = page.get('translationOf')
+        if original:
+            urls.add(original['url'])
+            urls.update(item['url'] for item in original['translations'])
+    if any(url and not isinstance(url, str) for url in urls):
+        raise ValueError('Invalid translation URL')
+    return tuple(sorted(url for url in urls if url)), tuple(sites)
 
 
 class InterwikiBroker:
-    def __init__(self, fetch_batch, interval=1.0, max_pending=256):
+    """One cache and one Crom worker shared by all Gunicorn processes."""
+
+    def __init__(self, fetch_batch):
         self._fetch_batch = fetch_batch
-        self._interval = interval
-        self._max_pending = max_pending
         self._lock = threading.Lock()
         self._pending = {}
-        self._active_count = 0
-        threading.Thread(target=self._run, daemon=True).start()
+        self._cache = OrderedDict()
+        self._sites = ()
+        self._retry_after = 0
 
-    def query(self, url, timeout=10):
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError('InterWiki timeout must be finite and positive')
-
-        waiter = _Waiter(time.monotonic() + timeout)
+    def query(self, url) -> InterwikiResult:
         with self._lock:
-            if self._active_count >= self._max_pending:
-                raise RuntimeError('InterWiki: too many pending requests')
-            self._pending.setdefault(url, []).append(waiter)
-            self._active_count += 1
+            now = time.monotonic()
+            refresh_at, urls = self._cache.get(url, (0, None))
+            if now >= max(refresh_at, self._retry_after) and len(self._pending) < MAX_PENDING_REQUESTS:
+                self._pending[url] = None
 
-        try:
-            remaining = max(0, waiter.deadline - time.monotonic())
-            try:
-                return waiter.reply.get(timeout=remaining)
-            except queue.Empty:
-                raise RuntimeError(
-                    'InterWiki: unable to fetch translations in %.2f seconds' % timeout
-                ) from None
-        finally:
-            with self._lock:
-                waiter.active = False
-                self._active_count -= 1
-                queued = self._pending.get(url)
-                if queued is not None:
-                    # A batch may have taken this waiter already, while a
-                    # new batch for the same URL is being queued.
-                    try:
-                        queued.remove(waiter)
-                    except ValueError:
-                        pass
-                    if not queued:
-                        del self._pending[url]
+            if urls is None:
+                return InterwikiResult(pending=url in self._pending)
+            self._cache.move_to_end(url)
+            # Serve the last good result even while refreshing or if Crom is down.
+            return InterwikiResult(urls, self._sites if urls else ())
 
     def _process_once(self):
         with self._lock:
-            batch, self._pending = self._pending, {}
-
+            # Keep in-flight keys pending so concurrent lookups cannot enqueue them again.
+            batch = list(islice(self._pending, MAX_BATCH_SIZE))
         if not batch:
             return
 
-        logging.info('InterWiki Batch: %s', list(batch))
         try:
-            responses = self._fetch_batch(batch.keys())
-        except Exception as exc:
+            responses = self._fetch_batch(batch)
+        except Exception:
+            with self._lock:
+                self._retry_after = time.monotonic() + RETRY_DELAY
+                self._pending.clear()
             logging.exception('InterWiki: Failed to process batch')
-            error = {'data': None, 'errors': [{'message': str(exc)}]}
-            responses = {url: error for url in batch}
+            return
 
+        results = {}
+        for url in batch:
+            try:
+                results[url] = _parse_result(responses[url])
+            except (KeyError, TypeError, ValueError, AttributeError):
+                logging.warning('InterWiki: Invalid Crom response for %s', url)
+
+        now = time.monotonic()
         with self._lock:
-            for url, waiters in batch.items():
-                result = responses.get(url, {
-                    'data': None,
-                    'errors': [{'message': 'Missing response for requested URL'}],
-                })
-                for waiter in waiters:
-                    if waiter.active and time.monotonic() < waiter.deadline:
-                        waiter.reply.put_nowait(result)
-        # Drop batch/responses before sleeping. Late responses are discarded.
+            for url in batch:
+                del self._pending[url]
+                if url in results:
+                    # The site catalog is common to all pages, not one copy per cache entry.
+                    urls, self._sites = results[url]
+                    self._cache[url] = (now + CACHE_TTL, urls)
+                else:
+                    _, urls = self._cache.get(url, (0, ()))
+                    self._cache[url] = (now + RETRY_DELAY, urls)
+                self._cache.move_to_end(url)
+                if len(self._cache) > MAX_CACHED_PAGES:
+                    self._cache.popitem(last=False)
 
     def _run(self):
         while True:
@@ -183,7 +205,13 @@ class InterwikiBroker:
                 self._process_once()
             except Exception:
                 logging.exception('InterWiki: Unexpected batch worker failure')
-            time.sleep(self._interval)
+            time.sleep(1 / REQUESTS_PER_SECOND)
+
+
+def _start_broker():
+    instance = InterwikiBroker(fetch_batch)
+    threading.Thread(target=instance._run, daemon=True).start()
+    return instance
 
 
 class InterwikiManager(BaseManager):
@@ -191,16 +219,18 @@ class InterwikiManager(BaseManager):
 
 
 InterwikiManager.register(
-    'InterwikiBroker', InterwikiBroker, exposed=('query',)
+    'InterwikiBroker', _start_broker, exposed=('query',)
 )
 
 
-def query_interwiki(url, timeout=10):
-    result = broker.query(url, timeout)
-    errors = result.get('errors', [])
-    if errors:
-        raise RuntimeError('InterWiki: Error: %s' % errors[0]['message'])
-    return result['data']
+def query_interwiki(url):
+    if broker is None:
+        return InterwikiResult()
+    try:
+        return broker.query(url)
+    except (OSError, EOFError):
+        logging.exception('InterWiki: Broker unavailable')
+        return InterwikiResult()
 
 
 def init():
@@ -208,8 +238,4 @@ def init():
 
     manager = InterwikiManager()
     manager.start()
-    broker = manager.InterwikiBroker(
-        fetch_batch,
-        interval=1 / REQUESTS_PER_SECOND,
-        max_pending=MAX_PENDING_REQUESTS,
-    )
+    broker = manager.InterwikiBroker()

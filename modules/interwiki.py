@@ -1,5 +1,6 @@
 import json
-import logging
+from collections import Counter
+
 from langcodes import Language
 
 from web.controllers import articles
@@ -70,31 +71,16 @@ def api_render_for_languages(context, params):
     url_to_check = '%s/%s' % (domain_to_check, articles.normalize_article_name(article_name))
 
     translations = interwiki_batcher.query_interwiki(url_to_check)
+    if translations.pending:
+        return {'result': '', 'pending': True}
 
-    try:
-        all_urls = set()
-        for page in translations['page']['translations']:
-            all_urls.add(page['url'])
-        translation_of = translations['page'].get('translationOf')
-        if translation_of:
-            all_urls.add(translation_of['url'])
-            for page in translation_of['translations']:
-                all_urls.add(page['url'])
-        all_urls = [x for x in all_urls if x]
-    except (KeyError, TypeError, ValueError):
-        logging.error('InterWiki: Failed to load languages from response %s' % json.dumps(translations))
-        return {'result': ''}
+    language_mapping = translations.sites
 
-    try:
-        language_mapping = translations['sites']
-    except (KeyError, TypeError, ValueError):
-        logging.error('InterWiki: Failed to load sites from response %s' % json.dumps(translations))
-        return {'result': ''}
-
-    uncertain_languages = set([x['language'] for x in language_mapping if len([y for y in language_mapping if y['language'] == x['language'] and y['type'] == x['type']]) > 1])
+    language_counts = Counter((site['language'], site['type']) for site in language_mapping)
+    uncertain_languages = {language for (language, _), count in language_counts.items() if count > 1}
 
     rendered_articles = []
-    for url in all_urls:
+    for url in translations.urls:
         if url == url_to_check or url.startswith(domain_to_check):
             continue
         language_name = '???'
@@ -140,6 +126,4 @@ def api_render_for_languages(context, params):
     else:
         source = ''
 
-    return {
-        'result': renderer.single_pass_render(source, context=context)
-    }
+    return {'result': renderer.single_pass_render(source, context=context) if source else ''}
