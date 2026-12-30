@@ -75,9 +75,12 @@ fn parse_fn<'r, 't>(
     };
     let alignment = FloatAlignment::parse(name);
 
+    let mut source = source.to_owned();
+    parser.replace_variables(&mut source);
+
     // Parse the image source based on format
-    let source = match ImageSource::parse(source) {
-        Some(source) => source,
+    let source = match ImageSource::parse(&source) {
+        Some(source) => source.to_owned(),
         None => return Err(parser.make_warn(ParseWarningKind::BlockMalformedArguments)),
     };
 
